@@ -5,6 +5,8 @@ import (
 	"movie-booking-backend/controllers"
 	"movie-booking-backend/middleware"
 	"net/http"
+	"os"
+	"strings"
 	"time"
 
 	"github.com/gin-contrib/cors"
@@ -15,8 +17,13 @@ import (
 
 func SetupRouter(db *pgxpool.Pool, rdb *redis.Client, cfg *config.Config) *gin.Engine {
 	router := gin.Default()
+	allowedOrigins := []string{"https://localhost:5173", "http://localhost:5173"}
+	if prodOrigin := strings.TrimSpace(os.Getenv("FRONTEND_URL")); prodOrigin != "" {
+		allowedOrigins = append(allowedOrigins, strings.TrimRight(prodOrigin, "/"))
+	}
+
 	router.Use(cors.New(cors.Config{
-		AllowOrigins:     []string{"https://localhost:5173", "http://localhost:5173"},
+		AllowOrigins:     allowedOrigins,
 		AllowMethods:     []string{"GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"},
 		AllowHeaders:     []string{"Origin", "Content-Type", "Authorization"},
 		AllowCredentials: true,
