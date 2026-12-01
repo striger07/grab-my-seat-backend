@@ -1,0 +1,184 @@
+package controllers
+
+import (
+	"errors"
+	"net/http"
+	"strconv"
+	"strings"
+
+	"movie-booking-backend/models"
+
+	"github.com/gin-gonic/gin"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+type VenueController struct {
+	DB *pgxpool.Pool
+}
+
+func NewVenueController(db *pgxpool.Pool) *VenueController {
+	return &VenueController{DB: db}
+}
+
+func (vc *VenueController) GetCities(c *gin.Context) {
+	cities, err := models.GetCities(c.Request.Context(), vc.DB)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"error": "Failed to fetch cities",
+		})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"cities": cities,
+	})
+}
+
+func (vc *VenueController) CreateCity(c *gin.Context) {
+	var req struct {
+		Name    string  `json:"name" binding:"required"`
+		State   string  `json:"state" binding:"required"`
+		IconURL *string `json:"icon_url"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"error": err.Error(),
+		})
+		return
+	}
+
+	city := models.City{
+		Name:    strings.TrimSpace(req.Name),
+		State:   strings.TrimSpace(req.State),
+		IconURL: req.IconURL,
+	}
+
+	if err := models.CreateCity(c.Request.Context(), vc.DB, &city); err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" { //23505 is the code for duplicates in ps
+			c.JSON(http.StatusConflict, gin.H{
+				"error": "City already exists",
+			})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"error": "Failed to create city",
+		})
+		return
+	}
+
+	c.JSON(http.StatusCreated, gin.H{
+		"city": city,
+	})
+}
+
+func (vc *VenueController) GetTheaters(c *gin.Context) {
+	cityID := 0
+	if cityIDStr := strings.TrimSpace(c.Query("city_id")); cityIDStr != "" {
+		parsed, err := strconv.Atoi(cityIDStr)
+		if err != nil || parsed < 1 {
+			c.JSON(http.StatusBadRequest, gin.H{
+				"error": "Invalid city_id query parameter",
+			})
+			return
+		}
+		cityID = parsed
+	}
+
+	theaters, err := models.GetTheatersbyCity(c.Request.Context(), vc.DB, cityID)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"error": "Failed to fetch theaters",
+		})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"theaters": theaters,
+	})
+}
+
+func (vc *VenueController) CreateTheater(c *gin.Context) {
+	var req struct {
+		CityID  int     `json:"city_id" binding:"required,min=1"`
+		Name    string  `json:"name" binding:"required"`
+		Address string  `json:"address" binding:"required"`
+		LogoURL *string `json:"logo_url"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"error": err.Error(),
+		})
+		return
+	}
+
+	theater := models.Theater{
+		CityID:  req.CityID,
+		Name:    strings.TrimSpace(req.Name),
+		Address: strings.TrimSpace(req.Address),
+		LogoURL: req.LogoURL,
+	}
+
+	if err := models.CreateTheater(c.Request.Context(), vc.DB, &theater); err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23503" {
+			c.JSON(http.StatusBadRequest, gin.H{
+				"error": "Invalid city_id: city does not exist",
+			})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"error": "Failed to create theater",
+		})
+		return
+	}
+
+	c.JSON(http.StatusCreated, gin.H{
+		"theater": theater,
+	})
+}
+
+func (vc *VenueController) GetScreens(c *gin.Context) {
+	theatreID := c.Param("id")
+	screens, err := models.GetScreensbyTheater(c.Request.Context(), vc.DB, theatreID)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"error": "Failed to fetch screens",
+		})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"screens": screens,
+	})
+}
+
+func (vc *VenueController) CreateScreen(c *gin.Context) {
+	theaterID := c.Param("id")
+
+	var req struct {
+		Name        string `json:"name" binding:"required"`
+		RowsCount   int    `json:"rows_count" binding:"required,min=1,max=26"`
+		SeatsPerRow int    `json:"seats_per_row" binding:"required,min=1"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
+	screen := models.Screen{
+		TheaterID: theaterID,
+		Name:      strings.TrimSpace(req.Name),
+	}
+
+	if err := models.CreateScreenWithSeats(c.Request.Context(), vc.DB, &screen, req.RowsCount, req.SeatsPerRow); err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23503" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid theater_id: theater does not exist"})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create screen and seats"})
+		return
+	}
+
+	c.JSON(http.StatusCreated, gin.H{"screen": screen})
+}
