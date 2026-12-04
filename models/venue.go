@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -90,6 +91,25 @@ func CreateTheater(c context.Context, db *pgxpool.Pool, t *Theater) error {
 		RETURNING id, created_at
 	`
 	return db.QueryRow(c, query, t.CityID, t.Name, t.Address, t.LogoURL).Scan(&t.ID, &t.CreatedAt)
+}
+func UpdateTheater(c context.Context, db *pgxpool.Pool, t *Theater) error {
+	query := `
+		UPDATE theaters
+		SET city_id = $1, name = $2, address = $3, logo_url = $4
+		WHERE id = $5
+		RETURNING created_at
+	`
+	return db.QueryRow(c, query, t.CityID, t.Name, t.Address, t.LogoURL, t.ID).Scan(&t.CreatedAt)
+}
+func DeleteTheater(c context.Context, db *pgxpool.Pool, id string) error {
+	cmdTag, err := db.Exec(c, `DELETE FROM theaters WHERE id = $1`, id)
+	if err != nil {
+		return err
+	}
+	if cmdTag.RowsAffected() == 0 {
+		return pgx.ErrNoRows
+	}
+	return nil
 }
 func GetScreensbyTheater(c context.Context, db *pgxpool.Pool, theatreID string) ([]Screen, error) {
 	query := `

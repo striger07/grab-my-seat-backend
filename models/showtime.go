@@ -47,17 +47,21 @@ type ShowtimeSeatView struct {
 }
 
 func CreateShowtime(c context.Context, db *pgxpool.Pool, st *ShowTime) error {
+	//creating a transaction
+
 	tx, err := db.Begin(c)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(c)
-
+	//inserting into showtimes table
+	//the value provided by the admin
 	showtimeQuery := `
 		INSERT INTO showtimes (movie_id, screen_id, start_time, language, format, price)
 		VALUES ($1, $2, $3, $4, $5, $6)
 		RETURNING id, status
 	`
+
 	err = tx.QueryRow(
 		c, showtimeQuery, st.MovieID, st.ScreenID, st.StartTime, st.Language, st.Format, st.Price,
 	).Scan(&st.ID, &st.Status)
@@ -79,11 +83,17 @@ func CreateShowtime(c context.Context, db *pgxpool.Pool, st *ShowTime) error {
 	if tag.RowsAffected() == 0 {
 		return fmt.Errorf("screen has no seats configured")
 	}
-
+	//if all things are fine
+	//then transaction is commited and changes are saved to the database
 	return tx.Commit(c)
 }
 
-func GetShowtimesbyMovie(c context.Context, db *pgxpool.Pool, movieID string, cityID int, date string) ([]ShowtimeWithVenue, error) {
+func GetShowtimesbyMovie(c context.Context, db *pgxpool.Pool, movieID string,
+	cityID int, date string) ([]ShowtimeWithVenue, error) {
+	//joining showtimes,screens and theaters
+	//so the frontend can display the showtime with theater and screen details
+
+	// sql query:- Filters out inactive or expired shows
 	query := `
 		SELECT
 			st.id, st.movie_id, st.screen_id, sc.name AS screen_name,
@@ -104,6 +114,7 @@ func GetShowtimesbyMovie(c context.Context, db *pgxpool.Pool, movieID string, ci
 		return nil, err
 	}
 	defer rows.Close()
+	//adding the showtime with theater and screen details to the list
 
 	list := []ShowtimeWithVenue{}
 	for rows.Next() {
@@ -123,7 +134,12 @@ func GetShowtimesbyMovie(c context.Context, db *pgxpool.Pool, movieID string, ci
 }
 
 func GetShowtimeSeats(c context.Context, db *pgxpool.Pool, rdb *redis.Client, showtimeID string) ([]ShowtimeSeatView, error) {
-	// PostgreSQL tracks permanent statuses ('AVAILABLE' or 'BOOKED'); temporary locks live in Redis
+	// PostgreSQL tracks permanent statuses ('AVAILABLE' or 'BOOKED')
+	// temporary locks live in Redis
+
+	//Queries showtime_seats joined with seats and showtimes,
+	// sorted by row_label and seat_number
+	// so React renders rows (A1, A2...) in exact theater order.
 	query := `
 		SELECT
 			ss.id AS showtime_seat_id, s.id AS seat_id, s.row_label,
@@ -139,7 +155,7 @@ func GetShowtimeSeats(c context.Context, db *pgxpool.Pool, rdb *redis.Client, sh
 		return nil, err
 	}
 	defer rows.Close()
-
+	//adding the showtime_seats to the list
 	seats := []ShowtimeSeatView{}
 	for rows.Next() {
 		var sv ShowtimeSeatView
@@ -157,11 +173,11 @@ func GetShowtimeSeats(c context.Context, db *pgxpool.Pool, rdb *redis.Client, sh
 
 	// Overlay active Redis locks so locked seats appear as 'LOCKED' to other users
 	if len(seats) > 0 && rdb != nil {
+		//creating a slice of keys for the showtime_seats in redis
 		keys := make([]string, len(seats))
 		for i, s := range seats {
 			keys[i] = fmt.Sprintf("seat_lock:%s:%s", showtimeID, s.ShowtimeSeatID)
 		}
-
 		lockedVals, err := rdb.MGet(c, keys...).Result()
 		if err == nil {
 			for i, val := range lockedVals {
@@ -175,14 +191,18 @@ func GetShowtimeSeats(c context.Context, db *pgxpool.Pool, rdb *redis.Client, sh
 	return seats, nil
 }
 
-// DeleteShowtime removes dependent bookings and cascades showtime_seats when deleting a showtime
+// DeleteShowtime removes dependent bookings and
+// cascades showtime_seats when deleting a showtime
 func DeleteShowtime(c context.Context, db *pgxpool.Pool, showtimeID string) error {
+	//creating a transaction
 	tx, err := db.Begin(c)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(c)
-
+	//deleting a showtime
+	// here query is not large
+	//so we passed it directly to the Exec function
 	if _, err := tx.Exec(c, `DELETE FROM bookings WHERE showtime_id = $1`, showtimeID); err != nil {
 		return err
 	}

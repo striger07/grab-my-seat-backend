@@ -9,6 +9,7 @@ import (
 	"movie-booking-backend/models"
 
 	"github.com/gin-gonic/gin"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -135,6 +136,76 @@ func (vc *VenueController) CreateTheater(c *gin.Context) {
 
 	c.JSON(http.StatusCreated, gin.H{
 		"theater": theater,
+	})
+}
+
+func (vc *VenueController) UpdateTheater(c *gin.Context) {
+	id := c.Param("id")
+
+	var req struct {
+		CityID  int     `json:"city_id" binding:"required,min=1"`
+		Name    string  `json:"name" binding:"required"`
+		Address string  `json:"address" binding:"required"`
+		LogoURL *string `json:"logo_url"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"error": err.Error(),
+		})
+		return
+	}
+
+	theater := models.Theater{
+		ID:      id,
+		CityID:  req.CityID,
+		Name:    strings.TrimSpace(req.Name),
+		Address: strings.TrimSpace(req.Address),
+		LogoURL: req.LogoURL,
+	}
+
+	if err := models.UpdateTheater(c.Request.Context(), vc.DB, &theater); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			c.JSON(http.StatusNotFound, gin.H{
+				"error": "Theater not found",
+			})
+			return
+		}
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23503" {
+			c.JSON(http.StatusBadRequest, gin.H{
+				"error": "Invalid city_id: city does not exist",
+			})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"error": "Failed to update theater",
+		})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"theater": theater,
+	})
+}
+
+func (vc *VenueController) DeleteTheater(c *gin.Context) {
+	id := c.Param("id")
+
+	if err := models.DeleteTheater(c.Request.Context(), vc.DB, id); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			c.JSON(http.StatusNotFound, gin.H{
+				"error": "Theater not found",
+			})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"error": "Failed to delete theater",
+		})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"message": "Theater deleted successfully",
 	})
 }
 

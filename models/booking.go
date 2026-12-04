@@ -71,17 +71,22 @@ func generateUUID() string {
 	b[8] = (b[8] & 0x3f) | 0x80
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:])
 }
-func LockSeatsAndCreateBooking(c context.Context, db *pgxpool.Pool, rdb *redis.Client, userID string,
+func LockSeatsAndCreateBooking(c context.Context, db *pgxpool.Pool,
+	 rdb *redis.Client, userID string,
 	showtimeID string, showtimeSeatIDs []string) (*Booking, error) {
 	// 1. Verify showtime is active and grab the flat ticket price from backend
 	//we verify the price from backend
+	//so that if a user tries to manipulate the price from frontend,
+	//  it will be rejected
 	var ticketPrice float64
-	err := db.QueryRow(c, `SELECT price FROM showtimes WHERE id = $1 AND status = 'ACTIVE' AND start_time > NOW()`, showtimeID).Scan(&ticketPrice)
+	err := db.QueryRow(c, `SELECT price FROM showtimes WHERE id = $1 
+	AND status = 'ACTIVE' AND start_time > NOW()`, showtimeID).Scan(&ticketPrice)
 	if err != nil {
 		return nil, err
 	}
 
-	// 2. Verify all requested seats belong to this showtime and are not permanently BOOKED in PostgreSQL
+	// 2. Verify all requested seats belong to this showtime 
+	// and are not permanently BOOKED in PostgreSQL
 	//id = ANY($2) converts Go's []string slice into a Postgres array
 	checkQuery := `
 		SELECT id, status
@@ -113,19 +118,22 @@ func LockSeatsAndCreateBooking(c context.Context, db *pgxpool.Pool, rdb *redis.C
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	// if validcount is not equal to the ids user provided
-	//its request will be rejected
+	// if validcount is not equal to the counts of IDs user provided
+	// its request will be rejected
 	if validCount != len(showtimeSeatIDs) {
 		return nil, fmt.Errorf("one or more seat IDs do not belong to this showtime")
 	}
 
-	// 3. Atomically lock each seat in Redis for 10 minutes using SetNX (Set if Not Exists)
-	// PostgreSQL is NOT updated here; Redis handles temporary locks and auto-expires after 10 mins
+	// 3. Atomically lock each seat in Redis
+	//  for 10 minutes using SetNX (Set if Not Exists)
+	// PostgreSQL is NOT updated here
+	//  Redis handles temporary locks and auto-expires after 10 mins
 	lockTTL := 10 * time.Minute
 	acquiredKeys := make([]string, 0, len(showtimeSeatIDs))
 
 	for _, seatID := range showtimeSeatIDs {
 		lockKey := fmt.Sprintf("seat_lock:%s:%s", showtimeID, seatID)
+		//setnx returns true if the key was set, false if it already exists
 		acquired, err := rdb.SetNX(c, lockKey, userID, lockTTL).Result()
 		if err != nil {
 			if len(acquiredKeys) > 0 {
@@ -133,7 +141,8 @@ func LockSeatsAndCreateBooking(c context.Context, db *pgxpool.Pool, rdb *redis.C
 			}
 			return nil, err
 		}
-		// If another user already holds this Redis lock, roll back any keys locked so far in this loop
+		// If another user already holds this Redis lock,
+		//  roll back any keys locked so far in this loop
 		if !acquired {
 			if len(acquiredKeys) > 0 {
 				rdb.Del(c, acquiredKeys...)
@@ -144,15 +153,23 @@ func LockSeatsAndCreateBooking(c context.Context, db *pgxpool.Pool, rdb *redis.C
 	}
 
 	// 4. Create the PENDING booking session in Redis (not in PostgreSQL yet)
-	//here we simply calculating the amount
 	// ticketprice * len(showtimeseatids) or ticket * seats user want to book
-	// float64(...) converts the integer seat count so Go allows multiplying it with ticketPrice
+	// float64(...) converts the integer seat count so 
+	// Go allows multiplying it with ticketPrice
+
+
+	// now := time.Now() and lockedUntil := now.Add(lockTTL) 
+	// set the exact 10-minute deadline that React uses 
+	// to display the countdown timer on your checkout page.
 	now := time.Now()
 	lockedUntil := now.Add(lockTTL)
 	totalAmount := ticketPrice * float64(len(showtimeSeatIDs))
 
 	booking := &Booking{
-		ID:          generateUUID(),
+		// Normally PostgreSQL generates UUIDs automatically on INSERT
+		// so because we are skipping PostgreSQL until payment succeeds,
+		// Go generates a temporary booking.ID in memory.
+		ID:          generateUUID(), 
 		UserID:      userID,
 		ShowtimeID:  showtimeID,
 		TotalAmount: totalAmount,
@@ -170,32 +187,42 @@ func LockSeatsAndCreateBooking(c context.Context, db *pgxpool.Pool, rdb *redis.C
 		LockedUntil:     lockedUntil,
 		CreatedAt:       now,
 	}
+	//convert to json and save in redis
+	//cause redis only understands key value things
 	payloadBytes, err := json.Marshal(cacheData)
 	if err != nil {
 		rdb.Del(c, acquiredKeys...)
 		return nil, err
 	}
-
+	// pending key Builds the lookup key name
+	// so ConfirmBooking and ReleasePendingBooking can fetch this exact checkout
+	//  session later using just the booking.ID from the URL
 	pendingKey := fmt.Sprintf("pending_booking:%s", booking.ID)
+	//rdb.Set-Saves the JSON bytes in Redis under pendingKey 
+	//with the exact same 10-minute expiration
 	if err := rdb.Set(c, pendingKey, payloadBytes, lockTTL).Err(); err != nil {
+		//if err is there delete that key from redis
 		rdb.Del(c, acquiredKeys...)
 		return nil, err
 	}
 
 	return booking, nil
 }
-func ConfirmBooking(c context.Context, db *pgxpool.Pool, rdb *redis.Client, bookingID string, userID string,
-	paymentMethod string, paymentRef string) (*Booking, error) {
+func ConfirmBooking(c context.Context, db *pgxpool.Pool, rdb *redis.Client,
+	bookingID string, userID string,paymentMethod string,
+	paymentRef string) (*Booking, error) {
 	// 1. Fetch the pending booking from Redis and verify it hasn't expired
 	pendingKey := fmt.Sprintf("pending_booking:%s", bookingID)
+	// rdb.get Looks up pending_booking
 	rawPending, err := rdb.Get(c, pendingKey).Result()
 	if err != nil {
 		if errors.Is(err, redis.Nil) {
+			//if redis key is not found, it means the lock has expired
 			return nil, ErrLockExpired
 		}
 		return nil, err
 	}
-
+	//now we move the json data from redis to our struct pendingBookingCache
 	var pending pendingBookingCache
 	if err := json.Unmarshal([]byte(rawPending), &pending); err != nil {
 		return nil, ErrBookingInvalid
@@ -217,7 +244,8 @@ func ConfirmBooking(c context.Context, db *pgxpool.Pool, rdb *redis.Client, book
 		}
 	}
 
-	// 3. Now that payment succeeded, open a PostgreSQL transaction to permanently save the booking
+	// 3. Now that payment succeeded,
+	//  open a PostgreSQL transaction to permanently save the booking
 	tx, err := db.Begin(c)
 	if err != nil {
 		return nil, err
@@ -237,7 +265,8 @@ func ConfirmBooking(c context.Context, db *pgxpool.Pool, rdb *redis.Client, book
 
 	// Insert the confirmed booking row directly into PostgreSQL
 	insertConfirmedQuery := `
-		INSERT INTO bookings (id, user_id, showtime_id, total_amount, status, payment_method, payment_ref, created_at)
+		INSERT INTO bookings (id, user_id, showtime_id,
+		total_amount, status, payment_method, payment_ref, created_at)
 		VALUES ($1, $2, $3, $4, 'CONFIRMED', $5, $6, $7)
 		RETURNING status, payment_method, payment_ref
 	`
@@ -254,7 +283,9 @@ func ConfirmBooking(c context.Context, db *pgxpool.Pool, rdb *redis.Client, book
 	// here we are marking status of that seats as booked
 	tag, err := tx.Exec(
 		c,
-		`UPDATE showtime_seats SET status = 'BOOKED', booking_id = $1 WHERE showtime_id = $2 AND id = ANY($3) AND status = 'AVAILABLE'`,
+		`UPDATE showtime_seats SET status = 'BOOKED', 
+		booking_id = $1 WHERE showtime_id = $2 AND id = ANY($3) 
+		AND status = 'AVAILABLE'`,
 		booking.ID, pending.ShowtimeID, pending.ShowtimeSeatIDs,
 	)
 	if err != nil {
@@ -265,7 +296,8 @@ func ConfirmBooking(c context.Context, db *pgxpool.Pool, rdb *redis.Client, book
 	}
 
 	//now tx.Commit guaratees showtime_seats as booked and bookings as confirmed
-	// if anything fails tx.rollback that is written in start will undo all the changes
+	// if anything fails tx.rollback that is written in start will 
+	// undo all the changes
 	if err := tx.Commit(c); err != nil {
 		return nil, err
 	}
@@ -278,13 +310,16 @@ func ConfirmBooking(c context.Context, db *pgxpool.Pool, rdb *redis.Client, book
 }
 
 func GetUserBookings(c context.Context, db *pgxpool.Pool, userID string) ([]UserBookingView, error) {
-	//here we are integrating all the details from the 7 tables that will be further sent to the user
+	//here we are integrating all the details from the 7 tables 
+	// that will be further sent to the user
 	//joins (showtimes->movies,screens->theater)
 	//left join for showtimes_seats and seats are important here
-	//Suppose User A creates a 'PENDING' booking (linking ss.booking_id = UserA_Booking),
-	// lets the 10-minute timer expire without paying,
-	//  and later User B locks or books those same seats (which overwrites ss.booking_id = UserB_Booking).
-	//Collapsing Multiple Seats into One Ticket (GROUP BY + STRING_AGG)
+	// When a user cancels a ticket (CancelBooking)
+	// showtime_seats.booking_id is reset to NULL
+	//  so those seats can be booked by someone else.
+	//  If this used an INNER JOIN, 
+	// canceled bookings would disappear 
+	// from the user's history—LEFT JOIN keeps the canceled booking record visible.
 	query := `
 		SELECT
 			b.id AS booking_id,
@@ -334,13 +369,17 @@ func GetUserBookings(c context.Context, db *pgxpool.Pool, userID string) ([]User
 }
 
 // cancel booking
-func CancelBooking(c context.Context, db *pgxpool.Pool, bookingID, userID string) error {
+func CancelBooking(c context.Context, db *pgxpool.Pool,
+	bookingID, userID string) error {
+	// Start a PostgreSQL transaction to cancel the booking and free up seats
 	tx, err := db.Begin(c)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(c)
-
+	// b.id = $1 AND b.user_id = $2: Ensures a user can only cancel their own booking.
+	// UPPER(b.status) != 'CANCELLED': Prevents double cancellation of the 
+	// same booking.
 	tag, err := tx.Exec(c, `
 		UPDATE bookings b
 		SET status = 'CANCELLED'
@@ -357,7 +396,7 @@ func CancelBooking(c context.Context, db *pgxpool.Pool, bookingID, userID string
 	if tag.RowsAffected() == 0 {
 		return pgx.ErrNoRows
 	}
-
+	// Reset the status of all seats associated with this booking to AVAILABLE
 	_, err = tx.Exec(c, `
 		UPDATE showtime_seats
 		SET status = 'AVAILABLE',
@@ -372,13 +411,19 @@ func CancelBooking(c context.Context, db *pgxpool.Pool, bookingID, userID string
 
 	return tx.Commit(c)
 }
-
+//this function is necessary because if a user has locked the seats 
+//and have closed the browser or tab, then those seats will be locked for 10 minutes
+//and no one will be able to book those seats, so we need to release those seats
 func ReleasePendingBooking(c context.Context, db *pgxpool.Pool, rdb *redis.Client, bookingID, userID string, seatIDs []string) error {
 	if rdb == nil {
 		return nil
 	}
+	// Fetch the pending booking from Redis and verify it belongs to this user
 
 	pendingKey := fmt.Sprintf("pending_booking:%s", bookingID)
+	// rdb.get Looks up pending_booking
+	// if redis key is not found, it means the lock has expired
+	// so we return pgx.ErrNoRows to indicate that the booking is no longer valid
 	rawPending, err := rdb.Get(c, pendingKey).Result()
 	if err != nil {
 		if errors.Is(err, redis.Nil) {
@@ -386,7 +431,8 @@ func ReleasePendingBooking(c context.Context, db *pgxpool.Pool, rdb *redis.Clien
 		}
 		return err
 	}
-
+	//converting the json data from redis to our struct pendingBookingCache
+	// so that we can access the fields of the struct
 	var pending pendingBookingCache
 	if err := json.Unmarshal([]byte(rawPending), &pending); err != nil {
 		return err
@@ -394,7 +440,10 @@ func ReleasePendingBooking(c context.Context, db *pgxpool.Pool, rdb *redis.Clien
 	if pending.UserID != userID {
 		return ErrBookingInvalid
 	}
-
+	// Delete the Redis locks for the seats and the pending booking key
+	// We only delete the locks that belong to this user
+	// This ensures that if another user has already locked or booked the same seats,
+	// we don't accidentally release their locks.
 	keysToDelete := make([]string, 0, len(pending.ShowtimeSeatIDs)+1)
 	for _, seatID := range pending.ShowtimeSeatIDs {
 		lockKey := fmt.Sprintf("seat_lock:%s:%s", pending.ShowtimeID, seatID)

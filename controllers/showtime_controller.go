@@ -148,3 +148,6 @@ func (sc *ShowtimeController) DeleteShowtime(c *gin.Context) {
 
 	c.JSON(http.StatusOK, gin.H{"message": "Showtime deleted successfully"})
 }
+
+
+
