@@ -65,6 +65,7 @@ func SetupRouter(db *pgxpool.Pool, rdb *redis.Client, cfg *config.Config) *gin.E
 		//Public Showtime and seat map
 		v1.GET("/movies/:id/showtimes", showtimeController.GetShowtimesbyMovie)
 		v1.GET("/showtimes/:id/seats", showtimeController.GetShowtimeSeats)
+		v1.GET("/showtimes/:id/stream", showtimeController.StreamSeats)
 
 		bookings := v1.Group("/bookings")
 		bookings.Use(middleware.AuthRequired(cfg.JWTSecret))

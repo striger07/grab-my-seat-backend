@@ -1,9 +1,12 @@
 package controllers
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"movie-booking-backend/models"
 
@@ -19,8 +22,35 @@ type BookingController struct {
 	RDB *redis.Client
 }
 
+type seatUpdateEvent struct {
+	ShowtimeID      string     `json:"showtime_id"`
+	ShowtimeSeatIDs []string   `json:"showtime_seat_ids"`
+	SeatIDs         []string   `json:"seat_ids"`
+	Status          string     `json:"status"`
+	LockedUntil     *time.Time `json:"locked_until,omitempty"`
+}
+
 func NewBookingController(db *pgxpool.Pool, rdb *redis.Client) *BookingController {
 	return &BookingController{DB: db, RDB: rdb}
+}
+
+func (bc *BookingController) publishSeatUpdate(ctx context.Context, showtimeID string, seatIDs []string, status string, lockedUntil *time.Time) {
+	if bc.RDB == nil || showtimeID == "" || len(seatIDs) == 0 {
+		return
+	}
+
+	payload, err := json.Marshal(seatUpdateEvent{
+		ShowtimeID:      showtimeID,
+		ShowtimeSeatIDs: seatIDs,
+		SeatIDs:         seatIDs,
+		Status:          status,
+		LockedUntil:     lockedUntil,
+	})
+	if err != nil {
+		return
+	}
+
+	_ = bc.RDB.Publish(ctx, "showtime:"+showtimeID, payload).Err()
 }
 
 func getAuthenticatedUserID(c *gin.Context) (string, bool) {
@@ -109,6 +139,8 @@ func (bc *BookingController) LockSeats(c *gin.Context) {
 		return
 	}
 
+	bc.publishSeatUpdate(c.Request.Context(), booking.ShowtimeID, cleanSeatIDs, "LOCKED", &booking.LockedUntil)
+
 	c.JSON(http.StatusCreated, gin.H{
 		"booking": booking,
 	})
@@ -170,6 +202,8 @@ func (bc *BookingController) ConfirmBooking(c *gin.Context) {
 		return
 	}
 
+	bc.publishSeatUpdate(c.Request.Context(), booking.ShowtimeID, booking.ShowtimeSeatIDs, "BOOKED", nil)
+
 	c.JSON(http.StatusOK, gin.H{
 		"booking": booking,
 	})
@@ -207,7 +241,8 @@ func (bc *BookingController) CancelBooking(c *gin.Context) {
 		return
 	}
 
-	if err := models.CancelBooking(c.Request.Context(), bc.DB, bookingID, userID); err != nil {
+	showtimeID, releasedSeatIDs, err := models.CancelBooking(c.Request.Context(), bc.DB, bookingID, userID)
+	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "Booking not found or already cancelled"})
 			return
@@ -215,6 +250,8 @@ func (bc *BookingController) CancelBooking(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to cancel booking"})
 		return
 	}
+
+	bc.publishSeatUpdate(c.Request.Context(), showtimeID, releasedSeatIDs, "AVAILABLE", nil)
 
 	c.JSON(http.StatusOK, gin.H{"message": "Booking cancelled and seats released"})
 }
@@ -229,14 +266,15 @@ func (bc *BookingController) ReleaseBooking(c *gin.Context) {
 	}
 	_ = c.ShouldBindJSON(&req)
 
-	if err := models.ReleasePendingBooking(
+	showtimeID, releasedSeatIDs, err := models.ReleasePendingBooking(
 		c.Request.Context(),
 		bc.DB,
 		bc.RDB,
 		bookingID,
 		userID,
 		req.ShowtimeSeatIDs,
-	); err != nil {
+	)
+	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			c.JSON(http.StatusOK, gin.H{"message": "Seats already released"})
 			return
@@ -244,6 +282,8 @@ func (bc *BookingController) ReleaseBooking(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to release seats"})
 		return
 	}
+
+	bc.publishSeatUpdate(c.Request.Context(), showtimeID, releasedSeatIDs, "AVAILABLE", nil)
 
 	c.JSON(http.StatusOK, gin.H{"message": "Seats unblocked successfully"})
 }

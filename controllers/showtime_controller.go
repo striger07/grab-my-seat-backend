@@ -2,6 +2,7 @@ package controllers
 
 import (
 	"errors"
+	"io"
 	"movie-booking-backend/models"
 	"net/http"
 	"strconv"
@@ -130,6 +131,38 @@ func (sc *ShowtimeController) GetShowtimeSeats(c *gin.Context) {
 		"seats": seats,
 	})
 }
+func (sc *ShowtimeController) StreamSeats(c *gin.Context) {
+	showtimeID := c.Param("id")
+	ctx := c.Request.Context()
+
+	pubsub := sc.RDB.Subscribe(ctx, "showtime:"+showtimeID)
+	defer pubsub.Close()
+
+	ch := pubsub.Channel()
+	heartbeat := time.NewTicker(25 * time.Second)
+	defer heartbeat.Stop()
+
+	c.Writer.Header().Set("Content-Type", "text/event-stream")
+	c.Writer.Header().Set("Cache-Control", "no-cache")
+	c.Writer.Header().Set("Connection", "keep-alive")
+	c.Writer.Header().Set("X-Accel-Buffering", "no")
+
+	c.Stream(func(w io.Writer) bool {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-heartbeat.C:
+			_, _ = w.Write([]byte(": ping\n\n"))
+			return true
+		case msg, ok := <-ch:
+			if !ok {
+				return false
+			}
+			c.SSEvent("seat-update", msg.Payload)
+			return true
+		}
+	})
+}
 func (sc *ShowtimeController) DeleteShowtime(c *gin.Context) {
 	showtimeID := c.Param("id")
 	if showtimeID == "" {
@@ -148,6 +181,3 @@ func (sc *ShowtimeController) DeleteShowtime(c *gin.Context) {
 
 	c.JSON(http.StatusOK, gin.H{"message": "Showtime deleted successfully"})
 }
-
-
-
