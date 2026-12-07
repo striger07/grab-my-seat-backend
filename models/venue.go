@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -55,6 +56,14 @@ func GetCities(c context.Context, db *pgxpool.Pool) ([]City, error) {
 	return cities, rows.Err()
 }
 func CreateCity(c context.Context, db *pgxpool.Pool, city *City) error {
+	var exists bool
+	checkQuery := `SELECT EXISTS(SELECT 1 FROM cities WHERE LOWER(TRIM(name)) = LOWER(TRIM($1)))`
+	if err := db.QueryRow(c, checkQuery, city.Name).Scan(&exists); err != nil {
+		return err
+	}
+	if exists {
+		return &pgconn.PgError{Code: "23505"}
+	}
 	query := `
 	INSERT INTO cities(name,state,icon_url)
 	VALUES($1,$2,$3)
