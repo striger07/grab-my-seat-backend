@@ -105,6 +105,7 @@ func (vc *VenueController) CreateTheater(c *gin.Context) {
 		Name    string  `json:"name" binding:"required"`
 		Address string  `json:"address" binding:"required"`
 		LogoURL *string `json:"logo_url"`
+		Status  string  `json:"status"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
@@ -118,10 +119,17 @@ func (vc *VenueController) CreateTheater(c *gin.Context) {
 		Name:    strings.TrimSpace(req.Name),
 		Address: strings.TrimSpace(req.Address),
 		LogoURL: req.LogoURL,
+		Status:  strings.TrimSpace(req.Status),
 	}
 
 	if err := models.CreateTheater(c.Request.Context(), vc.DB, &theater); err != nil {
 		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+			c.JSON(http.StatusConflict, gin.H{
+				"error": "This theatre already exists",
+			})
+			return
+		}
 		if errors.As(err, &pgErr) && pgErr.Code == "23503" {
 			c.JSON(http.StatusBadRequest, gin.H{
 				"error": "Invalid city_id: city does not exist",
@@ -147,6 +155,7 @@ func (vc *VenueController) UpdateTheater(c *gin.Context) {
 		Name    string  `json:"name" binding:"required"`
 		Address string  `json:"address" binding:"required"`
 		LogoURL *string `json:"logo_url"`
+		Status  string  `json:"status"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
@@ -161,6 +170,7 @@ func (vc *VenueController) UpdateTheater(c *gin.Context) {
 		Name:    strings.TrimSpace(req.Name),
 		Address: strings.TrimSpace(req.Address),
 		LogoURL: req.LogoURL,
+		Status:  strings.TrimSpace(req.Status),
 	}
 
 	if err := models.UpdateTheater(c.Request.Context(), vc.DB, &theater); err != nil {
@@ -171,6 +181,12 @@ func (vc *VenueController) UpdateTheater(c *gin.Context) {
 			return
 		}
 		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+			c.JSON(http.StatusConflict, gin.H{
+				"error": "This theatre already exists",
+			})
+			return
+		}
 		if errors.As(err, &pgErr) && pgErr.Code == "23503" {
 			c.JSON(http.StatusBadRequest, gin.H{
 				"error": "Invalid city_id: city does not exist",
@@ -227,9 +243,10 @@ func (vc *VenueController) CreateScreen(c *gin.Context) {
 	theaterID := c.Param("id")
 
 	var req struct {
-		Name        string `json:"name" binding:"required"`
-		RowsCount   int    `json:"rows_count" binding:"required,min=1,max=26"`
-		SeatsPerRow int    `json:"seats_per_row" binding:"required,min=1"`
+		Name        string                  `json:"name" binding:"required"`
+		RowsCount   int                     `json:"rows_count"`
+		SeatsPerRow int                     `json:"seats_per_row"`
+		Tiers       []models.SeatTierConfig `json:"tiers"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
@@ -241,13 +258,13 @@ func (vc *VenueController) CreateScreen(c *gin.Context) {
 		Name:      strings.TrimSpace(req.Name),
 	}
 
-	if err := models.CreateScreenWithSeats(c.Request.Context(), vc.DB, &screen, req.RowsCount, req.SeatsPerRow); err != nil {
+	if err := models.CreateScreenWithSeats(c.Request.Context(), vc.DB, &screen, req.RowsCount, req.SeatsPerRow, req.Tiers); err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23503" {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid theater_id: theater does not exist"})
 			return
 		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create screen and seats"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
 

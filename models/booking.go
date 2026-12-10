@@ -49,6 +49,7 @@ type UserBookingView struct {
 	Language      string    `json:"language"`
 	Format        string    `json:"format"`
 	TheaterName   string    `json:"theater_name"`
+	CityName      string    `json:"city_name"`
 	ScreenName    string    `json:"screen_name"`
 	Seats         string    `json:"seats"`
 }
@@ -80,19 +81,25 @@ func LockSeatsAndCreateBooking(c context.Context, db *pgxpool.Pool,
 	//so that if a user tries to manipulate the price from frontend,
 	//  it will be rejected
 	var ticketPrice float64
-	err := db.QueryRow(c, `SELECT price FROM showtimes WHERE id = $1 
-	AND status = 'ACTIVE' AND start_time > NOW()`, showtimeID).Scan(&ticketPrice)
+	var tierBytes []byte
+	err := db.QueryRow(c, `SELECT price, COALESCE(tier_prices, '{}'::jsonb) FROM showtimes WHERE id = $1 
+	AND status = 'ACTIVE' AND start_time > NOW()`, showtimeID).Scan(&ticketPrice, &tierBytes)
 	if err != nil {
 		return nil, err
+	}
+	tierPrices := map[string]float64{}
+	if len(tierBytes) > 0 {
+		_ = json.Unmarshal(tierBytes, &tierPrices)
 	}
 
 	// 2. Verify all requested seats belong to this showtime
 	// and are not permanently BOOKED in PostgreSQL
 	//id = ANY($2) converts Go's []string slice into a Postgres array
 	checkQuery := `
-		SELECT id, status
-		FROM showtime_seats
-		WHERE showtime_id = $1 AND id = ANY($2)
+		SELECT ss.id, ss.status, s.seat_type
+		FROM showtime_seats ss
+		JOIN seats s ON ss.seat_id = s.id
+		WHERE ss.showtime_id = $1 AND ss.id = ANY($2)
 	`
 	rows, err := db.Query(c, checkQuery, showtimeID, showtimeSeatIDs)
 	if err != nil {
@@ -100,10 +107,11 @@ func LockSeatsAndCreateBooking(c context.Context, db *pgxpool.Pool,
 	}
 
 	validCount := 0
+	var totalAmount float64
 	//inside our loop we are reading one row at a time
 	for rows.Next() {
-		var id, status string
-		if err := rows.Scan(&id, &status); err != nil {
+		var id, status, seatType string
+		if err := rows.Scan(&id, &status, &seatType); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -114,6 +122,7 @@ func LockSeatsAndCreateBooking(c context.Context, db *pgxpool.Pool,
 		}
 		//it means that seat is not booked in Postgres and we can add it to our validcount
 		validCount++
+		totalAmount += resolveTierPrice(tierPrices, seatType, ticketPrice)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
@@ -163,7 +172,6 @@ func LockSeatsAndCreateBooking(c context.Context, db *pgxpool.Pool,
 	// to display the countdown timer on your checkout page.
 	now := time.Now()
 	lockedUntil := now.Add(lockTTL)
-	totalAmount := ticketPrice * float64(len(showtimeSeatIDs))
 
 	booking := &Booking{
 		// Normally PostgreSQL generates UUIDs automatically on INSERT
@@ -336,6 +344,7 @@ func GetUserBookings(c context.Context, db *pgxpool.Pool, userID string) ([]User
 			st.language,
 			st.format,
 			t.name AS theater_name,
+			ci.name AS city_name,
 			sc.name AS screen_name,
 			COALESCE(STRING_AGG(s.row_label || s.seat_number::text, ', ' ORDER BY s.row_label, s.seat_number), '') AS seats
 		FROM bookings b
@@ -343,10 +352,11 @@ func GetUserBookings(c context.Context, db *pgxpool.Pool, userID string) ([]User
 		JOIN movies m ON st.movie_id = m.id
 		JOIN screens sc ON st.screen_id = sc.id
 		JOIN theaters t ON sc.theater_id = t.id
+		JOIN cities ci ON t.city_id = ci.id
 		LEFT JOIN showtime_seats ss ON ss.booking_id = b.id
 		LEFT JOIN seats s ON ss.seat_id = s.id
 		WHERE b.user_id = $1
-		GROUP BY b.id, m.title, m.poster_url, st.start_time, st.language, st.format, t.name, sc.name
+		GROUP BY b.id, m.title, m.poster_url, st.start_time, st.language, st.format, t.name, ci.name, sc.name
 		ORDER BY b.created_at DESC
 	`
 	rows, err := db.Query(c, query, userID)
@@ -361,7 +371,7 @@ func GetUserBookings(c context.Context, db *pgxpool.Pool, userID string) ([]User
 		if err := rows.Scan(&item.BookingID, &item.Status, &item.TotalAmount,
 			&item.PaymentMethod, &item.PaymentRef, &item.BookedAt,
 			&item.MovieTitle, &item.PosterURL, &item.StartTime, &item.Language,
-			&item.Format, &item.TheaterName, &item.ScreenName, &item.Seats,
+			&item.Format, &item.TheaterName, &item.CityName, &item.ScreenName, &item.Seats,
 		); err != nil {
 			return nil, err
 		}

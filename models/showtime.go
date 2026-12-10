@@ -2,38 +2,47 @@ package models
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
 )
 
 type ShowTime struct {
-	ID        string    `json:"id"`
-	MovieID   string    `json:"movie_id"`
-	ScreenID  string    `json:"screen_id"`
-	StartTime time.Time `json:"start_time"`
-	Language  string    `json:"language"`
-	Format    string    `json:"format"`
-	Price     float64   `json:"price"`
-	Status    string    `json:"status"`
+	ID         string             `json:"id"`
+	MovieID    string             `json:"movie_id"`
+	ScreenID   string             `json:"screen_id"`
+	StartTime  time.Time          `json:"start_time"`
+	EndTime    time.Time          `json:"end_time"`
+	Language   string             `json:"language"`
+	Format     string             `json:"format"`
+	Price      float64            `json:"price"`
+	TierPrices map[string]float64 `json:"tier_prices"`
+	Status     string             `json:"status"`
 }
 
 type ShowtimeWithVenue struct {
-	ID          string    `json:"id"`
-	MovieID     string    `json:"movie_id"`
-	ScreenID    string    `json:"screen_id"`
-	ScreenName  string    `json:"screen_name"`
-	TheaterID   string    `json:"theater_id"`
-	TheaterName string    `json:"theater_name"`
-	Address     string    `json:"address"`
-	StartTime   time.Time `json:"start_time"`
-	Language    string    `json:"language"`
-	Format      string    `json:"format"`
-	Price       float64   `json:"price"`
-	Status      string    `json:"status"`
+	ID          string             `json:"id"`
+	MovieID     string             `json:"movie_id"`
+	MovieTitle  string             `json:"movie_title,omitempty"`
+	ScreenID    string             `json:"screen_id"`
+	ScreenName  string             `json:"screen_name"`
+	TheaterID   string             `json:"theater_id"`
+	TheaterName string             `json:"theater_name"`
+	Address     string             `json:"address"`
+	StartTime   time.Time          `json:"start_time"`
+	EndTime     time.Time          `json:"end_time"`
+	Language    string             `json:"language"`
+	Format      string             `json:"format"`
+	Price       float64            `json:"price"`
+	TierPrices  map[string]float64 `json:"tier_prices"`
+	Status      string             `json:"status"`
 }
 
 type ShowtimeSeatView struct {
@@ -46,6 +55,21 @@ type ShowtimeSeatView struct {
 	Status         string  `json:"status"`
 }
 
+func resolveTierPrice(tierPrices map[string]float64, seatType string, fallbackPrice float64) float64 {
+	if len(tierPrices) > 0 {
+		upper := strings.ToUpper(strings.TrimSpace(seatType))
+		if p, ok := tierPrices[upper]; ok && p > 0 {
+			return p
+		}
+		for k, v := range tierPrices {
+			if strings.EqualFold(strings.TrimSpace(k), upper) && v > 0 {
+				return v
+			}
+		}
+	}
+	return fallbackPrice
+}
+
 func CreateShowtime(c context.Context, db *pgxpool.Pool, st *ShowTime) error {
 	//creating a transaction
 
@@ -54,18 +78,51 @@ func CreateShowtime(c context.Context, db *pgxpool.Pool, st *ShowTime) error {
 		return err
 	}
 	defer tx.Rollback(c)
+
+	var durationMins int
+	err = tx.QueryRow(c, `SELECT duration_mins FROM movies WHERE id = $1`, st.MovieID).Scan(&durationMins)
+	if err != nil {
+		return fmt.Errorf("movie not found")
+	}
+	st.EndTime = st.StartTime.Add(time.Duration(durationMins+20) * time.Minute)
+
+	normalizedTiers := make(map[string]float64)
+	var minTierPrice float64
+	for k, v := range st.TierPrices {
+		upperKey := strings.ToUpper(strings.TrimSpace(k))
+		if upperKey != "" && v > 0 {
+			normalizedTiers[upperKey] = v
+			if minTierPrice == 0 || v < minTierPrice {
+				minTierPrice = v
+			}
+		}
+	}
+	if st.Price <= 0 && minTierPrice > 0 {
+		st.Price = minTierPrice
+	}
+	st.TierPrices = normalizedTiers
+
+	tierPricesJSON, err := json.Marshal(normalizedTiers)
+	if err != nil {
+		return err
+	}
+
 	//inserting into showtimes table
 	//the value provided by the admin
 	showtimeQuery := `
-		INSERT INTO showtimes (movie_id, screen_id, start_time, language, format, price)
-		VALUES ($1, $2, $3, $4, $5, $6)
+		INSERT INTO showtimes (movie_id, screen_id, start_time, end_time, language, format, price, tier_prices)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 		RETURNING id, status
 	`
 
 	err = tx.QueryRow(
-		c, showtimeQuery, st.MovieID, st.ScreenID, st.StartTime, st.Language, st.Format, st.Price,
+		c, showtimeQuery, st.MovieID, st.ScreenID, st.StartTime, st.EndTime, st.Language, st.Format, st.Price, tierPricesJSON,
 	).Scan(&st.ID, &st.Status)
 	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23P01" {
+			return fmt.Errorf("screen time collision: another showtime is already scheduled on this screen during this window")
+		}
 		return err
 	}
 
@@ -98,12 +155,14 @@ func GetShowtimesbyMovie(c context.Context, db *pgxpool.Pool, movieID string,
 		SELECT
 			st.id, st.movie_id, st.screen_id, sc.name AS screen_name,
 			t.id AS theater_id, t.name AS theater_name, t.address,
-			st.start_time, st.language, st.format, st.price, st.status
+			st.start_time, st.end_time, st.language, st.format, st.price,
+			COALESCE(st.tier_prices, '{}'::jsonb), st.status
 		FROM showtimes st
 		JOIN screens sc ON st.screen_id = sc.id
 		JOIN theaters t ON sc.theater_id = t.id
 		WHERE st.movie_id = $1
 		  AND st.status = 'ACTIVE'
+		  AND COALESCE(t.status, 'ACTIVE') = 'ACTIVE'
 		  AND st.start_time > NOW()
 		  AND ($2 = 0 OR t.city_id = $2)
 		  AND ($3 = '' OR st.start_time::date = $3::date)
@@ -119,18 +178,54 @@ func GetShowtimesbyMovie(c context.Context, db *pgxpool.Pool, movieID string,
 	list := []ShowtimeWithVenue{}
 	for rows.Next() {
 		var item ShowtimeWithVenue
+		var tierBytes []byte
 		err := rows.Scan(
 			&item.ID, &item.MovieID, &item.ScreenID,
 			&item.ScreenName, &item.TheaterID, &item.TheaterName,
-			&item.Address, &item.StartTime, &item.Language, &item.Format,
-			&item.Price, &item.Status,
+			&item.Address, &item.StartTime, &item.EndTime, &item.Language, &item.Format,
+			&item.Price, &tierBytes, &item.Status,
 		)
 		if err != nil {
 			return nil, err
 		}
+		item.TierPrices = map[string]float64{}
+		if len(tierBytes) > 0 {
+			_ = json.Unmarshal(tierBytes, &item.TierPrices)
+		}
 		list = append(list, item)
 	}
 	return list, rows.Err()
+}
+
+func GetShowtimeByID(c context.Context, db *pgxpool.Pool, showtimeID string) (*ShowtimeWithVenue, error) {
+	query := `
+		SELECT
+			st.id, st.movie_id, m.title AS movie_title, st.screen_id, sc.name AS screen_name,
+			t.id AS theater_id, t.name AS theater_name, t.address,
+			st.start_time, st.end_time, st.language, st.format, st.price,
+			COALESCE(st.tier_prices, '{}'::jsonb), st.status
+		FROM showtimes st
+		JOIN movies m ON st.movie_id = m.id
+		JOIN screens sc ON st.screen_id = sc.id
+		JOIN theaters t ON sc.theater_id = t.id
+		WHERE st.id = $1
+	`
+	var item ShowtimeWithVenue
+	var tierBytes []byte
+	err := db.QueryRow(c, query, showtimeID).Scan(
+		&item.ID, &item.MovieID, &item.MovieTitle, &item.ScreenID,
+		&item.ScreenName, &item.TheaterID, &item.TheaterName,
+		&item.Address, &item.StartTime, &item.EndTime, &item.Language, &item.Format,
+		&item.Price, &tierBytes, &item.Status,
+	)
+	if err != nil {
+		return nil, err
+	}
+	item.TierPrices = map[string]float64{}
+	if len(tierBytes) > 0 {
+		_ = json.Unmarshal(tierBytes, &item.TierPrices)
+	}
+	return &item, nil
 }
 
 func GetShowtimeSeats(c context.Context, db *pgxpool.Pool, rdb *redis.Client, showtimeID string) ([]ShowtimeSeatView, error) {
@@ -143,7 +238,8 @@ func GetShowtimeSeats(c context.Context, db *pgxpool.Pool, rdb *redis.Client, sh
 	query := `
 		SELECT
 			ss.id AS showtime_seat_id, s.id AS seat_id, s.row_label,
-			s.seat_number, s.seat_type, st.price, ss.status
+			s.seat_number, s.seat_type, st.price,
+			COALESCE(st.tier_prices, '{}'::jsonb), ss.status
 		FROM showtime_seats ss
 		JOIN seats s ON ss.seat_id = s.id
 		JOIN showtimes st ON ss.showtime_id = st.id
@@ -159,12 +255,19 @@ func GetShowtimeSeats(c context.Context, db *pgxpool.Pool, rdb *redis.Client, sh
 	seats := []ShowtimeSeatView{}
 	for rows.Next() {
 		var sv ShowtimeSeatView
+		var basePrice float64
+		var tierBytes []byte
 		if err := rows.Scan(
 			&sv.ShowtimeSeatID, &sv.SeatID, &sv.RowLabel,
-			&sv.SeatNumber, &sv.SeatType, &sv.Price, &sv.Status,
+			&sv.SeatNumber, &sv.SeatType, &basePrice, &tierBytes, &sv.Status,
 		); err != nil {
 			return nil, err
 		}
+		tierPrices := map[string]float64{}
+		if len(tierBytes) > 0 {
+			_ = json.Unmarshal(tierBytes, &tierPrices)
+		}
+		sv.Price = resolveTierPrice(tierPrices, sv.SeatType, basePrice)
 		seats = append(seats, sv)
 	}
 	if err := rows.Err(); err != nil {

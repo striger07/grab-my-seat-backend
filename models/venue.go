@@ -3,6 +3,7 @@ package models
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -22,13 +23,15 @@ type Theater struct {
 	Name      string    `json:"name"`
 	Address   string    `json:"address"`
 	LogoURL   *string   `json:"logo_url"`
+	Status    string    `json:"status"`
 	CreatedAt time.Time `json:"created_at"`
 }
 type Screen struct {
-	ID         string `json:"id"`
-	TheaterID  string `json:"theater_id"`
-	Name       string `json:"name"`
-	TotalSeats int    `json:"total_seats"`
+	ID         string   `json:"id"`
+	TheaterID  string   `json:"theater_id"`
+	Name       string   `json:"name"`
+	TotalSeats int      `json:"total_seats"`
+	SeatTiers  []string `json:"seat_tiers,omitempty"`
 }
 type Seat struct {
 	ID         string `json:"id"`
@@ -36,6 +39,18 @@ type Seat struct {
 	RowLabel   string `json:"row_label"`
 	SeatNumber int    `json:"seat_number"`
 	SeatType   string `json:"seat_type"`
+}
+type SeatTierConfig struct {
+	Label       string `json:"label"`
+	RowsCount   int    `json:"rows_count"`
+	SeatsPerRow int    `json:"seats_per_row"`
+}
+
+func normalizeTheaterStatus(raw string) string {
+	if strings.ToUpper(strings.TrimSpace(raw)) == "INACTIVE" {
+		return "INACTIVE"
+	}
+	return "ACTIVE"
 }
 
 func GetCities(c context.Context, db *pgxpool.Pool) ([]City, error) {
@@ -72,7 +87,7 @@ func CreateCity(c context.Context, db *pgxpool.Pool, city *City) error {
 }
 func GetTheatersbyCity(c context.Context, db *pgxpool.Pool, cityID int) ([]Theater, error) {
 	query := `
-	SELECT id,city_id,name,address,logo_url,created_at
+	SELECT id,city_id,name,address,logo_url,COALESCE(status, 'ACTIVE'),created_at
 	FROM theaters
 	WHERE($1=0 OR city_id=$1)
 	ORDER BY name ASC
@@ -85,7 +100,7 @@ func GetTheatersbyCity(c context.Context, db *pgxpool.Pool, cityID int) ([]Theat
 	theaters := []Theater{}
 	for rows.Next() { //scanning for all the rows that matches our query
 		var t Theater
-		if err := rows.Scan(&t.ID, &t.CityID, &t.Name, &t.Address, &t.LogoURL, &t.CreatedAt); err != nil {
+		if err := rows.Scan(&t.ID, &t.CityID, &t.Name, &t.Address, &t.LogoURL, &t.Status, &t.CreatedAt); err != nil {
 			return nil, err
 		}
 		theaters = append(theaters, t)
@@ -94,21 +109,41 @@ func GetTheatersbyCity(c context.Context, db *pgxpool.Pool, cityID int) ([]Theat
 	return theaters, rows.Err()
 }
 func CreateTheater(c context.Context, db *pgxpool.Pool, t *Theater) error {
+	var exists bool
+	checkQuery := `SELECT EXISTS(SELECT 1 FROM theaters WHERE city_id = $1 AND LOWER(TRIM(address)) = LOWER(TRIM($2)))`
+	if err := db.QueryRow(c, checkQuery, t.CityID, t.Address).Scan(&exists); err != nil {
+		return err
+	}
+	if exists {
+		return &pgconn.PgError{Code: "23505"}
+	}
+
+	t.Status = normalizeTheaterStatus(t.Status)
 	query := `
-		INSERT INTO theaters (city_id, name, address, logo_url)
-		VALUES ($1, $2, $3, $4)
-		RETURNING id, created_at
+		INSERT INTO theaters (city_id, name, address, logo_url, status)
+		VALUES ($1, $2, $3, $4, $5)
+		RETURNING id, status, created_at
 	`
-	return db.QueryRow(c, query, t.CityID, t.Name, t.Address, t.LogoURL).Scan(&t.ID, &t.CreatedAt)
+	return db.QueryRow(c, query, t.CityID, t.Name, t.Address, t.LogoURL, t.Status).Scan(&t.ID, &t.Status, &t.CreatedAt)
 }
 func UpdateTheater(c context.Context, db *pgxpool.Pool, t *Theater) error {
+	var exists bool
+	checkQuery := `SELECT EXISTS(SELECT 1 FROM theaters WHERE city_id = $1 AND LOWER(TRIM(address)) = LOWER(TRIM($2)) AND id <> $3)`
+	if err := db.QueryRow(c, checkQuery, t.CityID, t.Address, t.ID).Scan(&exists); err != nil {
+		return err
+	}
+	if exists {
+		return &pgconn.PgError{Code: "23505"}
+	}
+
+	t.Status = normalizeTheaterStatus(t.Status)
 	query := `
 		UPDATE theaters
-		SET city_id = $1, name = $2, address = $3, logo_url = $4
-		WHERE id = $5
-		RETURNING created_at
+		SET city_id = $1, name = $2, address = $3, logo_url = $4, status = $5
+		WHERE id = $6
+		RETURNING status, created_at
 	`
-	return db.QueryRow(c, query, t.CityID, t.Name, t.Address, t.LogoURL, t.ID).Scan(&t.CreatedAt)
+	return db.QueryRow(c, query, t.CityID, t.Name, t.Address, t.LogoURL, t.Status, t.ID).Scan(&t.Status, &t.CreatedAt)
 }
 func DeleteTheater(c context.Context, db *pgxpool.Pool, id string) error {
 	cmdTag, err := db.Exec(c, `DELETE FROM theaters WHERE id = $1`, id)
@@ -122,9 +157,17 @@ func DeleteTheater(c context.Context, db *pgxpool.Pool, id string) error {
 }
 func GetScreensbyTheater(c context.Context, db *pgxpool.Pool, theatreID string) ([]Screen, error) {
 	query := `
-	SELECT id,theater_id,name,total_seats
-	FROM screens WHERE theater_id=$1
-	ORDER BY name ASC
+	SELECT sc.id, sc.theater_id, sc.name, sc.total_seats,
+	       COALESCE(ARRAY(
+	           SELECT UPPER(s.seat_type)
+	           FROM seats s
+	           WHERE s.screen_id = sc.id
+	           GROUP BY UPPER(s.seat_type)
+	           ORDER BY MIN(s.row_label) ASC
+	       ), '{}')
+	FROM screens sc
+	WHERE sc.theater_id = $1
+	ORDER BY sc.name ASC
 	`
 	rows, err := db.Query(c, query, theatreID)
 	if err != nil {
@@ -134,27 +177,71 @@ func GetScreensbyTheater(c context.Context, db *pgxpool.Pool, theatreID string) 
 	screens := []Screen{}
 	for rows.Next() { //scans for all rows that matches with our query
 		var s Screen
-		if err := rows.Scan(&s.ID, &s.TheaterID, &s.Name, &s.TotalSeats); err != nil {
+		if err := rows.Scan(&s.ID, &s.TheaterID, &s.Name, &s.TotalSeats, &s.SeatTiers); err != nil {
 			return nil, err
 		}
 		screens = append(screens, s)
 	}
 	return screens, rows.Err()
 }
-func CreateScreenWithSeats(c context.Context, db *pgxpool.Pool, screen *Screen, rowsCount, seatsPerRow int) error {
-	if rowsCount < 1 || rowsCount > 26 {
-		return fmt.Errorf("rows must be between 1 and 26")
+func CreateScreenWithSeats(c context.Context, db *pgxpool.Pool, screen *Screen, rowsCount, seatsPerRow int, tiers []SeatTierConfig) error {
+	if len(tiers) == 0 {
+		if rowsCount < 1 || rowsCount > 26 {
+			return fmt.Errorf("rows must be between 1 and 26")
+		}
+		if seatsPerRow < 1 {
+			return fmt.Errorf("seats_per_row must be at least 1")
+		}
+		for r := 0; r < rowsCount; r++ {
+			seatType := "REGULAR"
+			if r >= rowsCount-2 && rowsCount >= 4 {
+				seatType = "RECLINER"
+			} else if r >= rowsCount/2 {
+				seatType = "PRIME"
+			}
+			tiers = append(tiers, SeatTierConfig{
+				Label:       seatType,
+				RowsCount:   1,
+				SeatsPerRow: seatsPerRow,
+			})
+		}
 	}
-	if seatsPerRow < 1 {
-		return fmt.Errorf("seats_per_row must be at least 1")
+
+	totalRows := 0
+	totalSeats := 0
+	tierSet := make(map[string]bool)
+	uniqueTiers := make([]string, 0, len(tiers))
+
+	for _, t := range tiers {
+		label := strings.ToUpper(strings.TrimSpace(t.Label))
+		if label == "" || len(label) > 20 {
+			return fmt.Errorf("seat category label must be between 1 and 20 characters")
+		}
+		if t.RowsCount < 1 {
+			return fmt.Errorf("rows_count must be at least 1 for %s", label)
+		}
+		if t.SeatsPerRow < 1 {
+			return fmt.Errorf("seats_per_row must be at least 1 for %s", label)
+		}
+		totalRows += t.RowsCount
+		totalSeats += t.RowsCount * t.SeatsPerRow
+		if !tierSet[label] {
+			tierSet[label] = true
+			uniqueTiers = append(uniqueTiers, label)
+		}
 	}
+	if totalRows < 1 || totalRows > 26 {
+		return fmt.Errorf("total rows across categories must be between 1 and 26")
+	}
+
 	//starting an atomic transaction
 	tx, err := db.Begin(c) //starts a ps transaction
 	if err != nil {        // notice in this query runs on tx instead of db
 		return err //meaning none of the inserts are visible to other users until tx.Commit(c) runs at the very end.
 	}
 	defer tx.Rollback(c)
-	screen.TotalSeats = rowsCount * seatsPerRow //calculating capacity and creating screen
+	screen.TotalSeats = totalSeats //calculating capacity and creating screen
+	screen.SeatTiers = uniqueTiers
 	screenquery := `
 	INSERT INTO screens(theater_id,name,total_seats)
 	VALUES($1,$2,$3)
@@ -168,19 +255,18 @@ func CreateScreenWithSeats(c context.Context, db *pgxpool.Pool, screen *Screen, 
 	VALUES($1,$2,$3,$4)
 	`
 	//generating rows tiers and seats
-	for r := 0; r < rowsCount; r++ {
-		rowLabel := string(rune('A' + r)) //in go 'A' is a rune means 'A' now holds its ascii value
-		//so here we are iterating it to the rowcount
-		seatType := "regular"                   //front half rows=0,1,2,3 [A,B,C,D] stays regular(closest to the screen)
-		if r >= rowsCount-2 && rowsCount >= 4 { //rows=4 and rows 5 [E,F] so they will be recliner
-			seatType = "recliner"
-		} else if r >= rowsCount/2 { //rows=5 and 6 [G,H] THEY WILL BE PRIME
-			seatType = "prime"
-		}
-		for num := 1; num <= seatsPerRow; num++ { //STARTS WITH NUM=1 INSTEAD OF 0 SO seats will be labelled as
-			//A1,A2,A3,A4.........
-			if _, err := tx.Exec(c, seatQuery, screen.ID, rowLabel, num, seatType); err != nil {
-				return err
+	currentRowIdx := 0
+	for _, tier := range tiers {
+		seatType := strings.ToUpper(strings.TrimSpace(tier.Label))
+		for r := 0; r < tier.RowsCount; r++ {
+			rowLabel := string(rune('A' + currentRowIdx)) //in go 'A' is a rune means 'A' now holds its ascii value
+			//so here we are iterating it to the rowcount
+			currentRowIdx++
+			for num := 1; num <= tier.SeatsPerRow; num++ { //STARTS WITH NUM=1 INSTEAD OF 0 SO seats will be labelled as
+				//A1,A2,A3,A4.........
+				if _, err := tx.Exec(c, seatQuery, screen.ID, rowLabel, num, seatType); err != nil {
+					return err
+				}
 			}
 		}
 	}
