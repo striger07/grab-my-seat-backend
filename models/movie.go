@@ -99,7 +99,35 @@ func UpsertMovieReview(c context.Context, db *pgxpool.Pool, userID string, movie
 	return avgUserRating, nil
 }
 
-func GetMovies(c context.Context, db *pgxpool.Pool, sectionTag, language, genre string) ([]Movie, error) {
+func GetMovies(c context.Context, db *pgxpool.Pool, sectionTag, language, genre, search, sortBy string, limit, offset int) ([]Movie, int, error) {
+	var total int
+	countQuery := `
+		SELECT COUNT(*)
+		FROM movies
+		WHERE ($1 = '' OR section_tag = $1)
+		  AND ($2 = '' OR $2 = ANY(languages))
+		  AND ($3 = '' OR $3 = ANY(genres))
+		  AND (
+		    $4 = '' OR
+		    title ILIKE '%' || $4 || '%' OR
+		    EXISTS (SELECT 1 FROM unnest(genres) g WHERE g ILIKE '%' || $4 || '%') OR
+		    EXISTS (SELECT 1 FROM unnest(languages) l WHERE l ILIKE '%' || $4 || '%')
+		  )
+	`
+	if err := db.QueryRow(c, countQuery, sectionTag, language, genre, search).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+
+	orderClause := `release_date DESC, created_at DESC`
+	switch sortBy {
+	case "latest_created":
+		orderClause = `created_at DESC, id DESC`
+	case "first_created":
+		orderClause = `created_at ASC, id ASC`
+	case "alpha":
+		orderClause = `LOWER(TRIM(title)) ASC, created_at DESC`
+	}
+
 	query := `
 		SELECT id, title, description, certificate, poster_url, rating, user_ratings, duration_mins,
 		       genres, languages, formats, section_tag, release_date, created_at
@@ -107,11 +135,18 @@ func GetMovies(c context.Context, db *pgxpool.Pool, sectionTag, language, genre 
 		WHERE ($1 = '' OR section_tag = $1)
 		  AND ($2 = '' OR $2 = ANY(languages))
 		  AND ($3 = '' OR $3 = ANY(genres))
-		ORDER BY release_date DESC, created_at DESC
+		  AND (
+		    $4 = '' OR
+		    title ILIKE '%' || $4 || '%' OR
+		    EXISTS (SELECT 1 FROM unnest(genres) g WHERE g ILIKE '%' || $4 || '%') OR
+		    EXISTS (SELECT 1 FROM unnest(languages) l WHERE l ILIKE '%' || $4 || '%')
+		  )
+		ORDER BY ` + orderClause + `
+		LIMIT NULLIF($5, 0) OFFSET $6
 	`
-	rows, err := db.Query(c, query, sectionTag, language, genre)
+	rows, err := db.Query(c, query, sectionTag, language, genre, search, limit, offset)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer rows.Close()
 
@@ -124,14 +159,14 @@ func GetMovies(c context.Context, db *pgxpool.Pool, sectionTag, language, genre 
 			&m.SectionTag, &m.ReleaseDate, &m.CreatedAt,
 		)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		movies = append(movies, m)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	return movies, nil
+	return movies, total, nil
 }
 
 func GetMoviesbyID(c context.Context, db *pgxpool.Pool, id string) (*Movie, error) {

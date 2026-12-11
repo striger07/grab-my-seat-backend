@@ -75,7 +75,7 @@ func (vc *VenueController) CreateCity(c *gin.Context) {
 
 func (vc *VenueController) GetTheaters(c *gin.Context) {
 	cityID := 0
-	if cityIDStr := strings.TrimSpace(c.Query("city_id")); cityIDStr != "" {
+	if cityIDStr := strings.TrimSpace(c.Query("city_id")); cityIDStr != "" && !strings.EqualFold(cityIDStr, "ALL") {
 		parsed, err := strconv.Atoi(cityIDStr)
 		if err != nil || parsed < 1 {
 			c.JSON(http.StatusBadRequest, gin.H{
@@ -86,7 +86,33 @@ func (vc *VenueController) GetTheaters(c *gin.Context) {
 		cityID = parsed
 	}
 
-	theaters, err := models.GetTheatersbyCity(c.Request.Context(), vc.DB, cityID)
+	state := strings.TrimSpace(c.Query("state"))
+	if strings.EqualFold(state, "ALL") {
+		state = ""
+	}
+	citySearch := strings.TrimSpace(c.Query("city_search"))
+	theaterSearch := strings.TrimSpace(c.Query("search"))
+	sortBy := strings.TrimSpace(c.Query("sort"))
+
+	limit := 0
+	offset := 0
+	page := 1
+
+	if limitStr := strings.TrimSpace(c.Query("limit")); limitStr != "" {
+		if parsedLimit, err := strconv.Atoi(limitStr); err == nil && parsedLimit > 0 {
+			limit = parsedLimit
+		}
+	}
+	if pageStr := strings.TrimSpace(c.Query("page")); pageStr != "" {
+		if parsedPage, err := strconv.Atoi(pageStr); err == nil && parsedPage > 0 {
+			page = parsedPage
+		}
+	}
+	if limit > 0 {
+		offset = (page - 1) * limit
+	}
+
+	theaters, total, err := models.GetTheatersbyCity(c.Request.Context(), vc.DB, cityID, state, citySearch, theaterSearch, sortBy, limit, offset)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"error": "Failed to fetch theaters",
@@ -96,6 +122,9 @@ func (vc *VenueController) GetTheaters(c *gin.Context) {
 
 	c.JSON(http.StatusOK, gin.H{
 		"theaters": theaters,
+		"total":    total,
+		"page":     page,
+		"limit":    limit,
 	})
 }
 

@@ -85,28 +85,52 @@ func CreateCity(c context.Context, db *pgxpool.Pool, city *City) error {
 	RETURNING id`
 	return db.QueryRow(c, query, city.Name, city.State, city.IconURL).Scan(&city.ID)
 }
-func GetTheatersbyCity(c context.Context, db *pgxpool.Pool, cityID int) ([]Theater, error) {
-	query := `
-	SELECT id,city_id,name,address,logo_url,COALESCE(status, 'ACTIVE'),created_at
-	FROM theaters
-	WHERE($1=0 OR city_id=$1)
-	ORDER BY name ASC
+func GetTheatersbyCity(c context.Context, db *pgxpool.Pool, cityID int, state, citySearch, theaterSearch, sortBy string, limit, offset int) ([]Theater, int, error) {
+	var total int
+	countQuery := `
+	SELECT COUNT(*)
+	FROM theaters t
+	LEFT JOIN cities c ON t.city_id = c.id
+	WHERE ($1 = 0 OR t.city_id = $1)
+	  AND ($2 = '' OR LOWER(TRIM(COALESCE(c.state, ''))) = LOWER(TRIM($2)))
+	  AND ($3 = '' OR COALESCE(c.name, '') ILIKE '%' || $3 || '%' OR COALESCE(c.state, '') ILIKE '%' || $3 || '%')
+	  AND ($4 = '' OR t.name ILIKE '%' || $4 || '%' OR t.address ILIKE '%' || $4 || '%')
 	`
-	rows, err := db.Query(c, query, cityID)
+	if err := db.QueryRow(c, countQuery, cityID, state, citySearch, theaterSearch).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+
+	orderClause := `LOWER(TRIM(t.name)) ASC, t.created_at DESC`
+	if sortBy == "latest" {
+		orderClause = `t.created_at DESC, t.id DESC`
+	}
+
+	query := `
+	SELECT t.id, t.city_id, t.name, t.address, t.logo_url, COALESCE(t.status, 'ACTIVE'), t.created_at
+	FROM theaters t
+	LEFT JOIN cities c ON t.city_id = c.id
+	WHERE ($1 = 0 OR t.city_id = $1)
+	  AND ($2 = '' OR LOWER(TRIM(COALESCE(c.state, ''))) = LOWER(TRIM($2)))
+	  AND ($3 = '' OR COALESCE(c.name, '') ILIKE '%' || $3 || '%' OR COALESCE(c.state, '') ILIKE '%' || $3 || '%')
+	  AND ($4 = '' OR t.name ILIKE '%' || $4 || '%' OR t.address ILIKE '%' || $4 || '%')
+	ORDER BY ` + orderClause + `
+	LIMIT NULLIF($5, 0) OFFSET $6
+	`
+	rows, err := db.Query(c, query, cityID, state, citySearch, theaterSearch, limit, offset)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer rows.Close()
 	theaters := []Theater{}
 	for rows.Next() { //scanning for all the rows that matches our query
 		var t Theater
 		if err := rows.Scan(&t.ID, &t.CityID, &t.Name, &t.Address, &t.LogoURL, &t.Status, &t.CreatedAt); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		theaters = append(theaters, t)
 	}
 
-	return theaters, rows.Err()
+	return theaters, total, rows.Err()
 }
 func CreateTheater(c context.Context, db *pgxpool.Pool, t *Theater) error {
 	var exists bool

@@ -3,6 +3,7 @@ package controllers
 import (
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -47,8 +48,28 @@ func (mc *MovieController) GetMovies(c *gin.Context) {
 	section := strings.TrimSpace(c.Query("section"))
 	language := strings.TrimSpace(c.Query("language"))
 	genre := strings.TrimSpace(c.Query("genre"))
+	search := strings.TrimSpace(c.Query("search"))
+	sortBy := strings.TrimSpace(c.Query("sort"))
 
-	movies, err := models.GetMovies(c.Request.Context(), mc.DB, section, language, genre)
+	limit := 0
+	offset := 0
+	page := 1
+
+	if limitStr := strings.TrimSpace(c.Query("limit")); limitStr != "" {
+		if parsedLimit, err := strconv.Atoi(limitStr); err == nil && parsedLimit > 0 {
+			limit = parsedLimit
+		}
+	}
+	if pageStr := strings.TrimSpace(c.Query("page")); pageStr != "" {
+		if parsedPage, err := strconv.Atoi(pageStr); err == nil && parsedPage > 0 {
+			page = parsedPage
+		}
+	}
+	if limit > 0 {
+		offset = (page - 1) * limit
+	}
+
+	movies, total, err := models.GetMovies(c.Request.Context(), mc.DB, section, language, genre, search, sortBy, limit, offset)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"error": "Failed to fetch movies",
@@ -58,6 +79,9 @@ func (mc *MovieController) GetMovies(c *gin.Context) {
 
 	c.JSON(http.StatusOK, gin.H{
 		"movies": movies,
+		"total":  total,
+		"page":   page,
+		"limit":  limit,
 	})
 }
 
