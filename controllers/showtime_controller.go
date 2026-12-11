@@ -99,6 +99,79 @@ func (sc *ShowtimeController) CreateShowtime(c *gin.Context) {
 		"showtime": showtime,
 	})
 }
+func (sc *ShowtimeController) UpdateShowtime(c *gin.Context) {
+	showtimeID := c.Param("id")
+	if showtimeID == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Showtime ID is required"})
+		return
+	}
+
+	var req struct {
+		MovieID    string             `json:"movie_id"`
+		ScreenID   string             `json:"screen_id" binding:"required"`
+		StartTime  string             `json:"start_time" binding:"required"`
+		Language   string             `json:"language" binding:"required"`
+		Format     string             `json:"format" binding:"required"`
+		Price      float64            `json:"price"`
+		TierPrices map[string]float64 `json:"tier_prices"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"error": err.Error(),
+		})
+		return
+	}
+	if req.Price <= 0 && len(req.TierPrices) == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"error": "Price or tier_prices is required",
+		})
+		return
+	}
+	parsedTime, err := time.Parse(time.RFC3339, strings.TrimSpace(req.StartTime))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"error": "Invalid start_time format. Use ISO-8601 / RFC3339",
+		})
+		return
+	}
+
+	showtime := models.ShowTime{
+		ID:         showtimeID,
+		MovieID:    strings.TrimSpace(req.MovieID),
+		ScreenID:   strings.TrimSpace(req.ScreenID),
+		StartTime:  parsedTime,
+		Language:   strings.TrimSpace(req.Language),
+		Format:     strings.TrimSpace(req.Format),
+		Price:      req.Price,
+		TierPrices: req.TierPrices,
+	}
+
+	if err := models.UpdateShowtime(c.Request.Context(), sc.DB, &showtime); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "Showtime not found"})
+			return
+		}
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23503" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid movie_id or screen_id: record does not exist"})
+			return
+		}
+		if (errors.As(err, &pgErr) && pgErr.Code == "23P01") || strings.HasPrefix(err.Error(), "screen time collision") {
+			c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+			return
+		}
+		if strings.HasPrefix(err.Error(), "cannot change screen") || err.Error() == "screen has no seats configured" || err.Error() == "movie not found" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to update showtime"})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"showtime": showtime,
+	})
+}
 func (sc *ShowtimeController) GetShowtimesbyMovie(c *gin.Context) {
 	movieID := c.Param("id")
 	CityID := 0

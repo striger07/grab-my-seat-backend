@@ -84,6 +84,8 @@ func CreateShowtime(c context.Context, db *pgxpool.Pool, st *ShowTime) error {
 	if err != nil {
 		return fmt.Errorf("movie not found")
 	}
+	//here we are calculating the end tuime of the showtime by
+	//adding the duration of the movie and 20 minutes buffer time to the start time
 	st.EndTime = st.StartTime.Add(time.Duration(durationMins+20) * time.Minute)
 
 	normalizedTiers := make(map[string]float64)
@@ -142,6 +144,101 @@ func CreateShowtime(c context.Context, db *pgxpool.Pool, st *ShowTime) error {
 	}
 	//if all things are fine
 	//then transaction is commited and changes are saved to the database
+	return tx.Commit(c)
+}
+
+func UpdateShowtime(c context.Context, db *pgxpool.Pool, st *ShowTime) error {
+	tx, err := db.Begin(c)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(c)
+
+	var existingMovieID string
+	var existingScreenID string
+	err = tx.QueryRow(c, `SELECT movie_id, screen_id FROM showtimes WHERE id = $1`, st.ID).Scan(&existingMovieID, &existingScreenID)
+	if err != nil {
+		return err
+	}
+	if st.MovieID == "" {
+		st.MovieID = existingMovieID
+	}
+
+	var durationMins int
+	err = tx.QueryRow(c, `SELECT duration_mins FROM movies WHERE id = $1`, st.MovieID).Scan(&durationMins)
+	if err != nil {
+		return fmt.Errorf("movie not found")
+	}
+	st.EndTime = st.StartTime.Add(time.Duration(durationMins+20) * time.Minute)
+
+	normalizedTiers := make(map[string]float64)
+	var minTierPrice float64
+	for k, v := range st.TierPrices {
+		upperKey := strings.ToUpper(strings.TrimSpace(k))
+		if upperKey != "" && v > 0 {
+			normalizedTiers[upperKey] = v
+			if minTierPrice == 0 || v < minTierPrice {
+				minTierPrice = v
+			}
+		}
+	}
+	if st.Price <= 0 && minTierPrice > 0 {
+		st.Price = minTierPrice
+	}
+	st.TierPrices = normalizedTiers
+
+	tierPricesJSON, err := json.Marshal(normalizedTiers)
+	if err != nil {
+		return err
+	}
+
+	updateQuery := `
+		UPDATE showtimes
+		SET movie_id = $1, screen_id = $2, start_time = $3, end_time = $4,
+		    language = $5, format = $6, price = $7, tier_prices = $8
+		WHERE id = $9
+		RETURNING status
+	`
+	err = tx.QueryRow(
+		c, updateQuery, st.MovieID, st.ScreenID, st.StartTime, st.EndTime,
+		st.Language, st.Format, st.Price, tierPricesJSON, st.ID,
+	).Scan(&st.Status)
+	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23P01" {
+			return fmt.Errorf("screen time collision: another showtime is already scheduled on this screen during this window")
+		}
+		return err
+	}
+
+	if existingScreenID != st.ScreenID {
+		var bookedCount int
+		if err := tx.QueryRow(c, `SELECT COUNT(*) FROM showtime_seats WHERE showtime_id = $1 AND status <> 'AVAILABLE'`, st.ID).Scan(&bookedCount); err != nil {
+			return err
+		}
+		if bookedCount > 0 {
+			return fmt.Errorf("cannot change screen because seats are already booked for this showtime")
+		}
+
+		if _, err := tx.Exec(c, `DELETE FROM showtime_seats WHERE showtime_id = $1`, st.ID); err != nil {
+			return err
+		}
+
+		seedSeatsQuery := `
+			INSERT INTO showtime_seats (showtime_id, seat_id, status)
+			SELECT $1, id, 'AVAILABLE'
+			FROM seats
+			WHERE screen_id = $2
+		`
+		tag, err := tx.Exec(c, seedSeatsQuery, st.ID, st.ScreenID)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return fmt.Errorf("screen has no seats configured")
+		}
+	}
+
 	return tx.Commit(c)
 }
 
