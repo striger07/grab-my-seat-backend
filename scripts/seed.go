@@ -72,7 +72,7 @@ func main() {
 
 	api := &apiClient{
 		baseURL: targetURL,
-		client:  &http.Client{Timeout: 45 * time.Second},
+		client:  &http.Client{Timeout: 60 * time.Second},
 	}
 
 	// 1. Login as Admin
@@ -90,16 +90,24 @@ func main() {
 	api.token = loginResp.Token
 	fmt.Println("Authenticated as admin.")
 
-	// 2. Ensure Cities Exist
+	// 2. Ensure 16 Cities Exist
 	seedCities := []map[string]string{
 		{"name": "Noida", "state": "Uttar Pradesh"},
 		{"name": "Greater Noida", "state": "Uttar Pradesh"},
+		{"name": "Ghaziabad", "state": "Uttar Pradesh"},
+		{"name": "Lucknow", "state": "Uttar Pradesh"},
 		{"name": "Delhi", "state": "Delhi"},
 		{"name": "Gurugram", "state": "Haryana"},
+		{"name": "Faridabad", "state": "Haryana"},
 		{"name": "Mumbai", "state": "Maharashtra"},
+		{"name": "Pune", "state": "Maharashtra"},
 		{"name": "Bengaluru", "state": "Karnataka"},
 		{"name": "Hyderabad", "state": "Telangana"},
-		{"name": "Pune", "state": "Maharashtra"},
+		{"name": "Chennai", "state": "Tamil Nadu"},
+		{"name": "Kolkata", "state": "West Bengal"},
+		{"name": "Jaipur", "state": "Rajasthan"},
+		{"name": "Ahmedabad", "state": "Gujarat"},
+		{"name": "Chandigarh", "state": "Chandigarh"},
 	}
 
 	for _, c := range seedCities {
@@ -121,7 +129,7 @@ func main() {
 		cityIDByName[strings.ToLower(strings.TrimSpace(c.Name))] = c.ID
 	}
 
-	// 3. Seed Theatres + Screens
+	// 3. Seed 35 Theatres + Screens (4 pages of 10 in AdminDashboard)
 	seedTheaters := []struct {
 		City    string
 		Name    string
@@ -130,17 +138,43 @@ func main() {
 	}{
 		{"Noida", "PVR Logix City Centre", "Sector 32, Wave City Center, Noida", []string{"Audi 1 (IMAX)", "Audi 2 (4DX)"}},
 		{"Noida", "INOX GIP Mall", "Sector 38A, Great India Place, Noida", []string{"Screen 1 (Dolby)", "Screen 2"}},
+		{"Noida", "PVR Superplex Mall of India", "Sector 18, DLF Mall of India, Noida", []string{"IMAX Laser 1", "P[XL] Audi 2"}},
+		{"Noida", "Cinepolis Spectrum Metro", "Sector 75, Spectrum Metro Mall, Noida", []string{"Audi 1", "Audi 2"}},
 		{"Greater Noida", "Cinepolis Grand Venice", "Site IV, Surajpur Kasna Road, Greater Noida", []string{"Audi 1", "Audi 2"}},
+		{"Greater Noida", "INOX Omaxe Connaught Place", "Beta II, Greater Noida", []string{"Screen 1", "Screen 2"}},
+		{"Greater Noida", "PVR Gaur City Mall", "Sector 4, Gaur City 1, Greater Noida West", []string{"Audi 1 (Dolby)", "Audi 2"}},
+		{"Ghaziabad", "PVR Pacific Mall", "Site 4, Sahibabad Industrial Area, Ghaziabad", []string{"Audi 1", "Audi 2"}},
+		{"Ghaziabad", "Wave Cinemas Kaushambi", "Plot 1, Kaushambi, Ghaziabad", []string{"Platinum 1", "Audi 2"}},
+		{"Lucknow", "PVR Phoenix Palassio", "Sector 7, Gomti Nagar Extension, Lucknow", []string{"IMAX Screen 1", "Luxe Audi 2"}},
+		{"Lucknow", "INOX Lulu Mall", "Amar Shaheed Path, Golf City, Lucknow", []string{"Screen 1", "Screen 2"}},
 		{"Delhi", "PVR Director's Cut Ambience", "Nelson Mandela Marg, Vasant Kunj, New Delhi", []string{"Lounge 1", "Lounge 2"}},
 		{"Delhi", "Cinepolis DLF Avenue", "District Centre, Saket, New Delhi", []string{"Audi 1 (IMAX)", "Audi 2"}},
+		{"Delhi", "PVR Vegas Dwarka", "Sector 14, Dwarka, New Delhi", []string{"IMAX Audi 1", "LUXE 2"}},
+		{"Delhi", "INOX Nehru Place", "Nehru Place Metro Complex, New Delhi", []string{"Screen 1", "Screen 2"}},
+		{"Delhi", "PVR Plaza Connaught Place", "H-Block, Connaught Place, New Delhi", []string{"Heritage Audi 1"}},
 		{"Gurugram", "PVR Ambience Mall", "NH-8, Ambience Island, Gurugram", []string{"Gold Class 1", "IMAX Audi 2"}},
+		{"Gurugram", "Cinepolis Airia Mall", "Sector 68, Sohna Road, Gurugram", []string{"Audi 1", "Audi 2"}},
+		{"Gurugram", "INOX World Mark", "Sector 65, Golf Course Extension, Gurugram", []string{"Insignia 1", "Screen 2"}},
+		{"Faridabad", "PVR Crown Interiorz", "Sector 35, Mathura Road, Faridabad", []string{"Audi 1", "Audi 2"}},
 		{"Mumbai", "PVR ICON Phoenix Palladium", "High Street Phoenix, Lower Parel, Mumbai", []string{"IMAX Screen 1", "LUXE Screen 2"}},
 		{"Mumbai", "INOX Megaplex Inorbit", "New Link Road, Malad West, Mumbai", []string{"Screen 1", "Screen 2"}},
-		{"Bengaluru", "PVR Orion Mall", "Dr Rajkumar Road, Rajajinagar, Bengaluru", []string{"IMAX Audi 1", "Audi 2"}},
-		{"Hyderabad", "AMB Cinemas", "Gachibowli - Miyapur Rd, Kondapur, Hyderabad", []string{"Screen 1 (Barco Laser)", "Screen 2"}},
+		{"Mumbai", "Cinepolis Nexus Seawoods", "Sector 40, Nerul, Navi Mumbai", []string{"IMAX Audi 1", "4DX Audi 2"}},
+		{"Mumbai", "Maison INOX Jio World Drive", "Bandra Kurla Complex, Mumbai", []string{"Maison 1", "Maison 2"}},
 		{"Pune", "Cinepolis Seasons Mall", "Magarpatta City, Hadapsar, Pune", []string{"Audi 1", "Audi 2"}},
+		{"Pune", "PVR Icon Pavilion", "Senapati Bapat Road, Shivajinagar, Pune", []string{"Audi 1", "Audi 2"}},
+		{"Bengaluru", "PVR Orion Mall", "Dr Rajkumar Road, Rajajinagar, Bengaluru", []string{"IMAX Audi 1", "Audi 2"}},
+		{"Bengaluru", "Cinepolis Nexus Shantiniketan", "ITPL Main Road, Whitefield, Bengaluru", []string{"IMAX Screen 1", "Audi 2"}},
+		{"Bengaluru", "INOX Garuda Mall", "Magrath Road, Ashok Nagar, Bengaluru", []string{"Insignia 1", "Screen 2"}},
+		{"Hyderabad", "AMB Cinemas", "Gachibowli - Miyapur Rd, Kondapur, Hyderabad", []string{"Screen 1 (Barco Laser)", "Screen 2"}},
+		{"Hyderabad", "Prasads Multiplex", "NTR Gardens, Necklace Road, Hyderabad", []string{"PCX Screen 1", "Screen 2"}},
+		{"Chennai", "SPI Palazzo Nexus Vijaya", "NSK Salai, Vadapalani, Chennai", []string{"IMAX 1", "Audi 2"}},
+		{"Kolkata", "INOX South City Mall", "Prince Anwar Shah Road, Kolkata", []string{"Insignia 1", "Screen 2"}},
+		{"Jaipur", "Raj Mandir Cinema", "Bhagwan Das Road, Panch Batti, Jaipur", []string{"Main Royal Auditorium"}},
+		{"Ahmedabad", "PVR Acropolis", "Thaltej Cross Road, SG Highway, Ahmedabad", []string{"Audi 1", "Audi 2"}},
+		{"Chandigarh", "PVR Elante Mall", "Industrial Area Phase I, Chandigarh", []string{"Audi 1 (Dolby)", "Audi 2"}},
 	}
 
+	createdTheaterCount := 0
 	for _, th := range seedTheaters {
 		cID, ok := cityIDByName[strings.ToLower(th.City)]
 		if !ok {
@@ -159,6 +193,7 @@ func main() {
 		}, &createdTh)
 
 		if st == 201 && createdTh.Theater.ID != "" {
+			createdTheaterCount++
 			fmt.Printf("Created theatre: %s (%s)\n", th.Name, th.City)
 			for _, scName := range th.Screens {
 				_, _, _ = api.do("POST", "/theaters/"+createdTh.Theater.ID+"/screens", map[string]any{
@@ -174,6 +209,7 @@ func main() {
 			}
 		}
 	}
+	fmt.Printf("Total new theatres created: %d\n", createdTheaterCount)
 
 	// 4. Fetch Existing Movies to Avoid Duplicates
 	var existingMoviesResp struct {
@@ -188,7 +224,7 @@ func main() {
 		existingMovieTitles[strings.ToLower(strings.TrimSpace(m.Title))] = true
 	}
 
-	// 5. Seed Movies
+	// 5. Seed 25 Movies (3 pages of 10 in AdminDashboard)
 	seedMovies := []map[string]any{
 		{
 			"title":         "Dune: Part Two",
@@ -295,6 +331,188 @@ func main() {
 			"release_date":  "2026-11-18",
 		},
 		{
+			"title":         "Avengers: Endgame",
+			"description":   "After the devastating events of Infinity War, the Avengers assemble once more to reverse Thanos' actions.",
+			"certificate":   "UA",
+			"poster_url":    "https://image.tmdb.org/t/p/w500/or06FN3Dka5tukK1e9sl16pB3iy.jpg",
+			"rating":        8.4,
+			"duration_mins": 181,
+			"genres":        []string{"Action", "Adventure", "Sci-Fi"},
+			"languages":     []string{"English", "Hindi", "Tamil", "Telugu"},
+			"formats":       []string{"2D", "3D", "IMAX"},
+			"section_tag":   "now_showing",
+			"release_date":  "2026-11-12",
+		},
+		{
+			"title":         "John Wick: Chapter 4",
+			"description":   "John Wick uncovers a path to defeating The High Table, facing off against a new enemy with powerful alliances across the globe.",
+			"certificate":   "A",
+			"poster_url":    "https://image.tmdb.org/t/p/w500/vZloFAK7NmvMGKE7VkF5UHaz0I.jpg",
+			"rating":        7.8,
+			"duration_mins": 169,
+			"genres":        []string{"Action", "Thriller"},
+			"languages":     []string{"English", "Hindi"},
+			"formats":       []string{"2D", "IMAX"},
+			"section_tag":   "trending",
+			"release_date":  "2026-11-29",
+		},
+		{
+			"title":         "The Batman",
+			"description":   "When a sadistic serial killer begins murdering key political figures in Gotham, Batman is forced to investigate the city's hidden corruption.",
+			"certificate":   "UA",
+			"poster_url":    "https://image.tmdb.org/t/p/w500/74xTEgt7R36Fpooo50r9T25onhq.jpg",
+			"rating":        7.8,
+			"duration_mins": 176,
+			"genres":        []string{"Action", "Thriller", "Drama"},
+			"languages":     []string{"English", "Hindi"},
+			"formats":       []string{"2D", "IMAX"},
+			"section_tag":   "now_showing",
+			"release_date":  "2026-11-14",
+		},
+		{
+			"title":         "RRR",
+			"description":   "A fearless revolutionary and an officer in the British force join hands to chart a path of freedom against the despotic rulers.",
+			"certificate":   "UA",
+			"poster_url":    "https://image.tmdb.org/t/p/w500/nEufeZlyAOLqO2brrs0yeF1lgXO.jpg",
+			"rating":        7.8,
+			"duration_mins": 187,
+			"genres":        []string{"Action", "Drama", "Adventure"},
+			"languages":     []string{"Telugu", "Hindi", "Tamil", "English"},
+			"formats":       []string{"2D", "3D", "IMAX"},
+			"section_tag":   "trending",
+			"release_date":  "2026-11-22",
+		},
+		{
+			"title":         "3 Idiots",
+			"description":   "Two friends are searching for their long lost companion and revisit their college days and recall the memories of their friend.",
+			"certificate":   "UA",
+			"poster_url":    "https://image.tmdb.org/t/p/w500/66A9MqXOyVFCssoloscw79z8Tew.jpg",
+			"rating":        8.4,
+			"duration_mins": 170,
+			"genres":        []string{"Comedy", "Drama"},
+			"languages":     []string{"Hindi"},
+			"formats":       []string{"2D"},
+			"section_tag":   "now_showing",
+			"release_date":  "2026-11-19",
+		},
+		{
+			"title":         "Jawan",
+			"description":   "A high-octane action thriller which outlines the emotional journey of a man who is set to rectify the wrongs in the society.",
+			"certificate":   "UA",
+			"poster_url":    "https://image.tmdb.org/t/p/w500/jFt1gS4BGHlK8xt76Y81Alp4dbt.jpg",
+			"rating":        7.1,
+			"duration_mins": 169,
+			"genres":        []string{"Action", "Thriller"},
+			"languages":     []string{"Hindi", "Tamil", "Telugu"},
+			"formats":       []string{"2D", "IMAX"},
+			"section_tag":   "latest",
+			"release_date":  "2026-12-04",
+		},
+		{
+			"title":         "Pathaan",
+			"description":   "An Indian spy takes on the leader of a group of mercenaries who have nefarious plans to target his homeland.",
+			"certificate":   "UA",
+			"poster_url":    "https://image.tmdb.org/t/p/w500/arf00BkwvXo0CFKbaD9OpqdE4Nu.jpg",
+			"rating":        6.7,
+			"duration_mins": 146,
+			"genres":        []string{"Action", "Adventure", "Thriller"},
+			"languages":     []string{"Hindi", "Tamil", "Telugu"},
+			"formats":       []string{"2D", "IMAX"},
+			"section_tag":   "now_showing",
+			"release_date":  "2026-11-26",
+		},
+		{
+			"title":         "Dangal",
+			"description":   "Former wrestler Mahavir Singh Phogat trains his daughters Geeta and Babita to become India's first world-class female wrestlers.",
+			"certificate":   "U",
+			"poster_url":    "https://image.tmdb.org/t/p/w500/p2lVhbMCb211aD4C22C1T5P7X6s.jpg",
+			"rating":        8.3,
+			"duration_mins": 161,
+			"genres":        []string{"Drama", "Action"},
+			"languages":     []string{"Hindi", "Tamil", "Telugu"},
+			"formats":       []string{"2D"},
+			"section_tag":   "now_showing",
+			"release_date":  "2026-11-17",
+		},
+		{
+			"title":         "Parasite",
+			"description":   "Greed and class discrimination threaten the newly formed symbiotic relationship between the wealthy Park family and the destitute Kim clan.",
+			"certificate":   "A",
+			"poster_url":    "https://image.tmdb.org/t/p/w500/7IiTTgloJzvGI1TAYymCfbfl3vT.jpg",
+			"rating":        8.5,
+			"duration_mins": 132,
+			"genres":        []string{"Thriller", "Drama", "Comedy"},
+			"languages":     []string{"English", "Hindi"},
+			"formats":       []string{"2D"},
+			"section_tag":   "latest",
+			"release_date":  "2026-12-05",
+		},
+		{
+			"title":         "Mad Max: Fury Road",
+			"description":   "In a post-apocalyptic wasteland, a woman rebels against a tyrannical ruler in search for her homeland with the aid of a group of female prisoners.",
+			"certificate":   "A",
+			"poster_url":    "https://image.tmdb.org/t/p/w500/8tZYtuWezp8JbcsvHYO0O46tFbo.jpg",
+			"rating":        8.1,
+			"duration_mins": 120,
+			"genres":        []string{"Action", "Adventure", "Sci-Fi"},
+			"languages":     []string{"English", "Hindi"},
+			"formats":       []string{"2D", "3D", "IMAX"},
+			"section_tag":   "trending",
+			"release_date":  "2026-12-02",
+		},
+		{
+			"title":         "Blade Runner 2049",
+			"description":   "Young Blade Runner K's discovery of a long-buried secret leads him to track down former Blade Runner Rick Deckard.",
+			"certificate":   "A",
+			"poster_url":    "https://image.tmdb.org/t/p/w500/gajva2L0rPYkEWjzgFlBXCAVBE5.jpg",
+			"rating":        8.0,
+			"duration_mins": 164,
+			"genres":        []string{"Sci-Fi", "Drama", "Thriller"},
+			"languages":     []string{"English", "Hindi"},
+			"formats":       []string{"2D", "IMAX"},
+			"section_tag":   "now_showing",
+			"release_date":  "2026-11-21",
+		},
+		{
+			"title":         "The Martian",
+			"description":   "An astronaut becomes stranded on Mars after his team assume him dead, and must rely on his ingenuity to find a way to signal to Earth.",
+			"certificate":   "UA",
+			"poster_url":    "https://image.tmdb.org/t/p/w500/5BHuvQ6p9kfc091Z8RiFNhCwL4b.jpg",
+			"rating":        8.0,
+			"duration_mins": 144,
+			"genres":        []string{"Sci-Fi", "Adventure", "Drama"},
+			"languages":     []string{"English", "Hindi"},
+			"formats":       []string{"2D", "3D"},
+			"section_tag":   "latest",
+			"release_date":  "2026-12-06",
+		},
+		{
+			"title":         "Ford v Ferrari",
+			"description":   "American car designer Carroll Shelby and driver Ken Miles battle corporate interference and the laws of physics to build a revolutionary race car.",
+			"certificate":   "UA",
+			"poster_url":    "https://image.tmdb.org/t/p/w500/dR1Ju50iudrOh3YgfwkAU1g2HZe.jpg",
+			"rating":        8.1,
+			"duration_mins": 152,
+			"genres":        []string{"Drama", "Action"},
+			"languages":     []string{"English", "Hindi"},
+			"formats":       []string{"2D", "IMAX"},
+			"section_tag":   "now_showing",
+			"release_date":  "2026-11-23",
+		},
+		{
+			"title":         "Mission: Impossible - Dead Reckoning",
+			"description":   "Ethan Hunt and his IMF team must track down a dangerous weapon before it falls into the wrong hands.",
+			"certificate":   "UA",
+			"poster_url":    "https://image.tmdb.org/t/p/w500/NNxYkU70HPurnNCSiCjYAmacwm.jpg",
+			"rating":        7.7,
+			"duration_mins": 163,
+			"genres":        []string{"Action", "Thriller", "Adventure"},
+			"languages":     []string{"English", "Hindi", "Tamil", "Telugu"},
+			"formats":       []string{"2D", "IMAX", "4DX"},
+			"section_tag":   "latest",
+			"release_date":  "2026-12-07",
+		},
+		{
 			"title":         "Project Hail Mary",
 			"description":   "An astronaut wakes up on a spaceship with amnesia and must save Earth from an extinction-level solar threat.",
 			"certificate":   "UA",
@@ -320,8 +538,22 @@ func main() {
 			"section_tag":   "upcoming",
 			"release_date":  "2027-02-12",
 		},
+		{
+			"title":         "Dune: Messiah",
+			"description":   "Twelve years after becoming Emperor, Paul Atreides faces political conspiracies and the consequences of his holy war across the universe.",
+			"certificate":   "UA",
+			"poster_url":    "https://placehold.co/500x750/111827/e93578?text=Dune+Messiah",
+			"rating":        0,
+			"duration_mins": 162,
+			"genres":        []string{"Sci-Fi", "Drama", "Adventure"},
+			"languages":     []string{"English", "Hindi"},
+			"formats":       []string{"2D", "IMAX"},
+			"section_tag":   "upcoming",
+			"release_date":  "2027-03-19",
+		},
 	}
 
+	createdMovieCount := 0
 	for _, m := range seedMovies {
 		title := m["title"].(string)
 		if existingMovieTitles[strings.ToLower(title)] {
@@ -329,11 +561,13 @@ func main() {
 		}
 		st, raw, _ := api.do("POST", "/movies", m, nil)
 		if st == 201 {
+			createdMovieCount++
 			fmt.Printf("Created movie: %s\n", title)
 		} else {
 			fmt.Printf("Skipped/failed movie %s (status %d): %s\n", title, st, string(raw))
 		}
 	}
+	fmt.Printf("Total new movies created: %d\n", createdMovieCount)
 
 	// 6. Schedule Showtimes Across Active Movies & Theatres for Today + Next 2 Days
 	_, _, _ = api.do("GET", "/movies", nil, &existingMoviesResp)
