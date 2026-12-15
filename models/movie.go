@@ -15,7 +15,7 @@ type Movie struct {
 	Certificates *string   `json:"certificate"`
 	PosterURL    string    `json:"poster_url"`
 	Rating       float64   `json:"rating"`
-	UserRatings  float64   `json:"user_ratings"`
+	UserRatings  float64   `json:"user_ratings"` //stores the average rating given by users in movie_reviews table, which is updated whenever a user adds or updates their review for the movie.
 	DurationMins int       `json:"duration_mins"`
 	Genres       []string  `json:"genres"` //these are arrays so []string
 	Languages    []string  `json:"languages"`
@@ -36,8 +36,12 @@ type MovieReview struct {
 }
 
 func GetMovieReviews(c context.Context, db *pgxpool.Pool, movieID string) ([]MovieReview, error) {
+	// Performs an INNER JOIN between movie_reviews mr and users u on mr.user_id = u.id
+	// so the UI displays the reviewer's full_name alongside their review,
+	//  ordered newest-updated first
 	query := `
-		SELECT mr.id, mr.user_id, u.full_name, mr.movie_id, mr.rating, mr.review_text, mr.updated_at
+		SELECT mr.id, mr.user_id, u.full_name, mr.movie_id, mr.rating, 
+		mr.review_text, mr.updated_at
 		FROM movie_reviews mr
 		JOIN users u ON mr.user_id = u.id
 		WHERE mr.movie_id = $1
@@ -47,6 +51,9 @@ func GetMovieReviews(c context.Context, db *pgxpool.Pool, movieID string) ([]Mov
 	if err != nil {
 		return nil, err
 	}
+	// : Guarantees database connections return to the pool even
+	//  if a scan fails mid-loop, and catches any network errors
+	//  that occurred while streaming rows.
 	defer rows.Close()
 
 	reviews := []MovieReview{}
@@ -60,13 +67,25 @@ func GetMovieReviews(c context.Context, db *pgxpool.Pool, movieID string) ([]Mov
 	return reviews, rows.Err()
 }
 
-func UpsertMovieReview(c context.Context, db *pgxpool.Pool, userID string, movieID string, rating int, reviewText string) (float64, error) {
+func UpsertMovieReview(c context.Context, db *pgxpool.Pool, userID string,
+	movieID string, rating int, reviewText string) (float64, error) {
+	//transaction started to ensure that the average user rating is updated
+	// atomically with the upsert of the review.
 	tx, err := db.Begin(c)
 	if err != nil {
 		return 0, err
 	}
 	defer tx.Rollback(c)
 
+	// Relies on the composite UNIQUE(user_id, movie_id) constraint.
+	// ON CONFLICT (user_id, movie_id): PostgreSQL checks the
+	// unique composite index on (user_id, movie_id) before inserting.
+	//If no row matches, it performs a standard INSERT
+	//If a row already exists (the user is editing their previous review),
+	//  it switches to DO UPDATE instead of throwing a unique-constraint error.
+	// A special virtual table in PostgreSQL that holds the exact row values
+	// that would have been inserted ($3 and $4). rating = EXCLUDED.rating
+	//  cleanly copies the new rating into the existing row without needing extra $ parameters.
 	upsertQuery := `
 		INSERT INTO movie_reviews (user_id, movie_id, rating, review_text)
 		VALUES ($1, $2, $3, $4)
@@ -78,6 +97,9 @@ func UpsertMovieReview(c context.Context, db *pgxpool.Pool, userID string, movie
 	}
 
 	var avgUserRating float64
+	//updating the movie table's user_ratings column
+	// with the new average rating for the movie after the upsert.
+	// COALESCE(..., 0.0): Fallback guard that converts NULL to 0.0 if no rows exist.
 	updateMovieQuery := `
 		UPDATE movies
 		SET user_ratings = sub.avg_rating
@@ -99,8 +121,25 @@ func UpsertMovieReview(c context.Context, db *pgxpool.Pool, userID string, movie
 	return avgUserRating, nil
 }
 
-func GetMovies(c context.Context, db *pgxpool.Pool, sectionTag, language, genre, search, sortBy string, limit, offset int) ([]Movie, int, error) {
+func GetMovies(c context.Context, db *pgxpool.Pool, sectionTag,
+	language, genre, search, sortBy string, limit, offset int) ([]Movie, int, error) {
+
 	var total int
+	// Counts total matching rows (total) so the frontend knows how many pages exist.
+	// ($1='' pr section_tag=$1):Every filter parameter (sectionTag, language, genre, search)
+	// is passed as a string,
+	// even when the user hasn't selected that filter.
+	// When $1 is '', $1 = '' evaluates to TRUE,
+	// so PostgreSQL ignores section_tag = $1 for that request.
+	// Because languages and genres are PostgreSQL TEXT[] arrays
+	//  (e.g., {"English", "Hindi"}), a standard = check won't work.
+	// ANY(languages) checks whether $2 matches at least one element inside the array.
+	//For the search bar ($4), unnest(genres) g expands the array
+	//  into temporary rows so g ILIKE '%' || $4 || '%' can perform
+	// a case-insensitive partial match across every genre
+	//  and language tag (e.g., typing "hin" matches "Hindi"),
+	// wrapped in EXISTS (...) so a movie with multiple
+	// matching tags isn't duplicated in the result set.
 	countQuery := `
 		SELECT COUNT(*)
 		FROM movies
@@ -114,7 +153,8 @@ func GetMovies(c context.Context, db *pgxpool.Pool, sectionTag, language, genre,
 		    EXISTS (SELECT 1 FROM unnest(languages) l WHERE l ILIKE '%' || $4 || '%')
 		  )
 	`
-	if err := db.QueryRow(c, countQuery, sectionTag, language, genre, search).Scan(&total); err != nil {
+	if err := db.QueryRow(c, countQuery, sectionTag,
+		language, genre, search).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 
@@ -127,7 +167,11 @@ func GetMovies(c context.Context, db *pgxpool.Pool, sectionTag, language, genre,
 	case "alpha":
 		orderClause = `LOWER(TRIM(title)) ASC, created_at DESC`
 	}
-
+	//pagination is implemented using LIMIT and OFFSET, which are passed as parameters to the query.
+	//NULLIF($5, 0) returns NULL if $5 == 0, and returns $5 otherwise.
+	//  In PostgreSQL, LIMIT NULL means "no limit"
+	//  (return all matching rows, used on the Home page carousels),
+	//  while passing limit = 10 paginates cleanly for MoviesList and AdminDashboard.
 	query := `
 		SELECT id, title, description, certificate, poster_url, rating, user_ratings, duration_mins,
 		       genres, languages, formats, section_tag, release_date, created_at
@@ -170,6 +214,8 @@ func GetMovies(c context.Context, db *pgxpool.Pool, sectionTag, language, genre,
 }
 
 func GetMoviesbyID(c context.Context, db *pgxpool.Pool, id string) (*Movie, error) {
+	// Retrieves a single movie by its ID,
+	// returning a pointer to a Movie struct or an error if not found.
 	query := `
 		SELECT id, title, description, certificate, poster_url, rating, user_ratings, duration_mins,
 		       genres, languages, formats, section_tag, release_date, created_at

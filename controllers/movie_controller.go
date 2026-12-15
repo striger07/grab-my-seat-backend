@@ -51,6 +51,10 @@ func (mc *MovieController) GetMovies(c *gin.Context) {
 	search := strings.TrimSpace(c.Query("search"))
 	sortBy := strings.TrimSpace(c.Query("sort"))
 
+	//Defaults to limit = 0 (no limit, used by Home page carousels) and page = 1.
+	//Only accepts positive integers (parsedLimit > 0, parsedPage > 0) 
+	// to prevent negative LIMIT/OFFSET SQL errors.
+	//Computes offset = (page - 1) * limit when pagination is active.
 	limit := 0
 	offset := 0
 	page := 1

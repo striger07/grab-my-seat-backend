@@ -72,12 +72,17 @@ func (sc *ShowtimeController) CreateShowtime(c *gin.Context) {
 	}
 	if err := models.CreateShowtime(c.Request.Context(), sc.DB, &showtime); err != nil {
 		var pgErr *pgconn.PgError
+		//pgErr.Code == "23503" (foreign_key_violation):
+		// movie_id or screen_id does not exist → 400 Bad Request.
 		if errors.As(err, &pgErr) && pgErr.Code == "23503" {
 			c.JSON(http.StatusBadRequest, gin.H{
 				"error": "Invalid movie_id or screen_id: record does not exist",
 			})
 			return
 		}
+		//pgErr.Code == "23P01" (exclusion_violation)
+		//  or "screen time collision": Overlaps an existing
+		// screening on the same screen → 409 Conflict.
 		if (errors.As(err, &pgErr) && pgErr.Code == "23P01") || strings.HasPrefix(err.Error(), "screen time collision") {
 			c.JSON(http.StatusConflict, gin.H{
 				"error": err.Error(),
@@ -152,10 +157,12 @@ func (sc *ShowtimeController) UpdateShowtime(c *gin.Context) {
 			return
 		}
 		var pgErr *pgconn.PgError
+		//23503 → 400 Bad Request (invalid movie_id or screen_id).
 		if errors.As(err, &pgErr) && pgErr.Code == "23503" {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid movie_id or screen_id: record does not exist"})
 			return
 		}
+		// 23P01 or "screen time collision" → 409 Conflict (time overlap with another screening).
 		if (errors.As(err, &pgErr) && pgErr.Code == "23P01") || strings.HasPrefix(err.Error(), "screen time collision") {
 			c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
 			return

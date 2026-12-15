@@ -12,10 +12,11 @@ import (
 )
 
 type City struct {
-	ID      int     `json:"id"` // id is int because we have define it int and use serial postgres(auto incrementing)
-	Name    string  `json:"name"`
-	State   string  `json:"state"`
-	IconURL *string `json:"icon_url"`
+	ID        int     `json:"id"` // id is int because we have define it int and use serial postgres(auto incrementing)
+	Name      string  `json:"name"`
+	State     string  `json:"state"`
+	IconURL   *string `json:"icon_url"`
+	IsPopular bool    `json:"is_popular"`
 }
 type Theater struct {
 	ID        string    `json:"id"`
@@ -40,12 +41,19 @@ type Seat struct {
 	SeatNumber int    `json:"seat_number"`
 	SeatType   string `json:"seat_type"`
 }
+
+// SeatTierConfig is a helper struct passed
+//
+//	by the admin UI/seeder to configure custom tiers
 type SeatTierConfig struct {
 	Label       string `json:"label"`
 	RowsCount   int    `json:"rows_count"`
 	SeatsPerRow int    `json:"seats_per_row"`
 }
 
+// normalizeTheaterStatus guarantees only "ACTIVE" or "INACTIVE" ever gets written to the database,
+//
+//	defaulting any blank or unrecognized input to "ACTIVE".
 func normalizeTheaterStatus(raw string) string {
 	if strings.ToUpper(strings.TrimSpace(raw)) == "INACTIVE" {
 		return "INACTIVE"
@@ -55,7 +63,9 @@ func normalizeTheaterStatus(raw string) string {
 
 func GetCities(c context.Context, db *pgxpool.Pool) ([]City, error) {
 	rows, err := db.Query(c, `
-	SELECT id,name,state,icon_url from cities order by name ASC`)
+	SELECT id, name, state, icon_url, COALESCE(is_popular, FALSE)
+	FROM cities
+	ORDER BY COALESCE(is_popular, FALSE) DESC, name ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -63,7 +73,7 @@ func GetCities(c context.Context, db *pgxpool.Pool) ([]City, error) {
 	cities := []City{}
 	for rows.Next() { //scanning for all the rows that matches our query
 		var city City
-		if err := rows.Scan(&city.ID, &city.Name, &city.State, &city.IconURL); err != nil {
+		if err := rows.Scan(&city.ID, &city.Name, &city.State, &city.IconURL, &city.IsPopular); err != nil {
 			return nil, err
 		}
 		cities = append(cities, city)
@@ -80,13 +90,31 @@ func CreateCity(c context.Context, db *pgxpool.Pool, city *City) error {
 		return &pgconn.PgError{Code: "23505"}
 	}
 	query := `
-	INSERT INTO cities(name,state,icon_url)
-	VALUES($1,$2,$3)
+	INSERT INTO cities(name, state, icon_url, is_popular)
+	VALUES($1, $2, $3, $4)
 	RETURNING id`
-	return db.QueryRow(c, query, city.Name, city.State, city.IconURL).Scan(&city.ID)
+	return db.QueryRow(c, query, city.Name, city.State, city.IconURL, city.IsPopular).Scan(&city.ID)
 }
-func GetTheatersbyCity(c context.Context, db *pgxpool.Pool, cityID int, state, citySearch, theaterSearch, sortBy string, limit, offset int) ([]Theater, int, error) {
+func UpdateCityPopular(c context.Context, db *pgxpool.Pool, id int, isPopular bool) (City, error) {
+	var city City
+	query := `
+	UPDATE cities
+	SET is_popular = $1
+	WHERE id = $2
+	RETURNING id, name, state, icon_url, COALESCE(is_popular, FALSE)
+	`
+	err := db.QueryRow(c, query, isPopular, id).Scan(&city.ID, &city.Name, &city.State, &city.IconURL, &city.IsPopular)
+	return city, err
+}
+func GetTheatersbyCity(c context.Context, db *pgxpool.Pool, cityID int, state,
+	citySearch, theaterSearch, sortBy string, limit, offset int) ([]Theater, int, error) {
 	var total int
+	// Joins theaters t with cities c (LEFT JOIN cities c ON t.city_id = c.id)
+	//  so admins can search theaters by
+	// city name or state even when cityID == 0 ("All Cities").
+	//Uses short-circuit optional filters
+	// ($1 = 0 OR t.city_id = $1, $2 = '' OR ...) to filter
+	//  by city ID, state, city search string, and theater name/address in one parameterized query.
 	countQuery := `
 	SELECT COUNT(*)
 	FROM theaters t
@@ -99,7 +127,9 @@ func GetTheatersbyCity(c context.Context, db *pgxpool.Pool, cityID int, state, c
 	if err := db.QueryRow(c, countQuery, cityID, state, citySearch, theaterSearch).Scan(&total); err != nil {
 		return nil, 0, err
 	}
-
+	// Supports sorting alphabetically by
+	// theater name (default) or newest-first (sortBy == "latest"),
+	//  plus LIMIT NULLIF($5, 0) OFFSET $6 pagination.
 	orderClause := `LOWER(TRIM(t.name)) ASC, t.created_at DESC`
 	if sortBy == "latest" {
 		orderClause = `t.created_at DESC, t.id DESC`
@@ -180,6 +210,11 @@ func DeleteTheater(c context.Context, db *pgxpool.Pool, id string) error {
 	return nil
 }
 func GetScreensbyTheater(c context.Context, db *pgxpool.Pool, theatreID string) ([]Screen, error) {
+	//: Instead of running an $N+1$ query loop
+	//  in Go to fetch seat categories for every screen,
+	// PostgreSQL executes an inline ARRAY(...) subquery per screen
+	//Groups seats by UPPER(s.seat_type) and orders
+	// them by MIN(s.row_label) ASC so tiers appear in exact front-to-back row order
 	query := `
 	SELECT sc.id, sc.theater_id, sc.name, sc.total_seats,
 	       COALESCE(ARRAY(
@@ -209,6 +244,7 @@ func GetScreensbyTheater(c context.Context, db *pgxpool.Pool, theatreID string) 
 	return screens, rows.Err()
 }
 func CreateScreenWithSeats(c context.Context, db *pgxpool.Pool, screen *Screen, rowsCount, seatsPerRow int, tiers []SeatTierConfig) error {
+
 	if len(tiers) == 0 {
 		if rowsCount < 1 || rowsCount > 26 {
 			return fmt.Errorf("rows must be between 1 and 26")
@@ -216,6 +252,11 @@ func CreateScreenWithSeats(c context.Context, db *pgxpool.Pool, screen *Screen, 
 		if seatsPerRow < 1 {
 			return fmt.Errorf("seats_per_row must be at least 1")
 		}
+		// If the caller didn't pass explicit tiers (legacy mode),
+		//  it validates rowsCount (1..26, matching letters A–Z) and auto-assigns tiers row-by-row:
+		// Front half of rows → REGULAR
+		//Back half of rows → PRIME
+		//Last 2 rows (when rowsCount >= 4) → RECLINER
 		for r := 0; r < rowsCount; r++ {
 			seatType := "REGULAR"
 			if r >= rowsCount-2 && rowsCount >= 4 {

@@ -66,6 +66,11 @@ type pendingBookingCache struct {
 	CreatedAt       time.Time `json:"created_at"`
 }
 
+// generateUUID() uses crypto/rand to generate a
+//
+//	cryptographically random RFC 4122 UUIDv4 in Go memory
+//
+// while skipping PostgreSQL writes during the hold phase.
 func generateUUID() string {
 	b := make([]byte, 16)
 	_, _ = rand.Read(b)
@@ -87,6 +92,7 @@ func LockSeatsAndCreateBooking(c context.Context, db *pgxpool.Pool,
 	if err != nil {
 		return nil, err
 	}
+	//converting the tier prices from jsonb to map[string]float64
 	tierPrices := map[string]float64{}
 	if len(tierBytes) > 0 {
 		_ = json.Unmarshal(tierBytes, &tierPrices)
@@ -124,6 +130,7 @@ func LockSeatsAndCreateBooking(c context.Context, db *pgxpool.Pool,
 		validCount++
 		totalAmount += resolveTierPrice(tierPrices, seatType, ticketPrice)
 	}
+
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -136,6 +143,8 @@ func LockSeatsAndCreateBooking(c context.Context, db *pgxpool.Pool,
 
 	// 3. Atomically lock each seat in Redis
 	//  for 10 minutes using SetNX (Set if Not Exists)
+	//Because Redis is single-threaded for command execution,
+	// SETNX ("Set if Not Exists") guarantees only one concurrent request can claim a seat.
 	// PostgreSQL is NOT updated here
 	//  Redis handles temporary locks and auto-expires after 10 mins
 	lockTTL := 10 * time.Minute
@@ -163,13 +172,8 @@ func LockSeatsAndCreateBooking(c context.Context, db *pgxpool.Pool,
 	}
 
 	// 4. Create the PENDING booking session in Redis (not in PostgreSQL yet)
-	// ticketprice * len(showtimeseatids) or ticket * seats user want to book
-	// float64(...) converts the integer seat count so
-	// Go allows multiplying it with ticketPrice
-
-	// now := time.Now() and lockedUntil := now.Add(lockTTL)
-	// set the exact 10-minute deadline that React uses
-	// to display the countdown timer on your checkout page.
+	// now := time.Now() and lockedUntil := now.Add(lockTTL) set the exact
+	// 10-minute deadline that React uses for the checkout countdown timer.
 	now := time.Now()
 	lockedUntil := now.Add(lockTTL)
 

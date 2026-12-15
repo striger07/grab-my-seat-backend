@@ -129,7 +129,7 @@ func main() {
 		cityIDByName[strings.ToLower(strings.TrimSpace(c.Name))] = c.ID
 	}
 
-	// 3. Seed 35 Theatres + Screens (4 pages of 10 in AdminDashboard)
+	// 3. Seed 36 Theatres + Screens
 	seedTheaters := []struct {
 		City    string
 		Name    string
@@ -224,7 +224,7 @@ func main() {
 		existingMovieTitles[strings.ToLower(strings.TrimSpace(m.Title))] = true
 	}
 
-	// 5. Seed 25 Movies (3 pages of 10 in AdminDashboard)
+	// 5. Seed 25 Movies
 	seedMovies := []map[string]any{
 		{
 			"title":         "Dune: Part Two",
@@ -569,7 +569,7 @@ func main() {
 	}
 	fmt.Printf("Total new movies created: %d\n", createdMovieCount)
 
-	// 6. Schedule Showtimes Across Active Movies & Theatres for Today + Next 2 Days
+	// 6. Schedule Showtimes Across Active Movies & Theatres for Dec 14, 15, and 16, 2026
 	_, _, _ = api.do("GET", "/movies", nil, &existingMoviesResp)
 	var theatersResp struct {
 		Theaters []struct {
@@ -587,6 +587,12 @@ func main() {
 		ist = time.FixedZone("IST", 5*3600+30*60)
 	}
 	now := time.Now().In(ist)
+
+	targetDates := []time.Time{
+		time.Date(2026, time.December, 14, 0, 0, 0, 0, ist),
+		time.Date(2026, time.December, 15, 0, 0, 0, 0, ist),
+		time.Date(2026, time.December, 16, 0, 0, 0, 0, ist),
+	}
 	slotHours := []int{11, 15, 19, 22}
 	createdShowtimes := 0
 
@@ -607,11 +613,10 @@ func main() {
 				continue
 			}
 
-			for dayOffset := 0; dayOffset < 3; dayOffset++ {
-				targetDay := now.AddDate(0, 0, dayOffset)
+			for dIdx, targetDay := range targetDates {
 				for sIdx, sc := range screensResp.Screens {
-					mov := activeMovies[(movieIdx+sIdx)%len(activeMovies)]
-					for _, hr := range slotHours {
+					for slotIdx, hr := range slotHours {
+						mov := activeMovies[(movieIdx+sIdx+dIdx+slotIdx)%len(activeMovies)]
 						startDT := time.Date(targetDay.Year(), targetDay.Month(), targetDay.Day(), hr, 30, 0, 0, ist)
 						if startDT.Before(now.Add(30 * time.Minute)) {
 							continue
@@ -639,5 +644,5 @@ func main() {
 		}
 	}
 
-	fmt.Printf("Done! Scheduled %d new showtimes.\n", createdShowtimes)
+	fmt.Printf("Done! Scheduled %d new showtimes for Dec 14, 15, and 16.\n", createdShowtimes)
 }

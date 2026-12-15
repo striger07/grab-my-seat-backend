@@ -37,9 +37,10 @@ func (vc *VenueController) GetCities(c *gin.Context) {
 
 func (vc *VenueController) CreateCity(c *gin.Context) {
 	var req struct {
-		Name    string  `json:"name" binding:"required"`
-		State   string  `json:"state" binding:"required"`
-		IconURL *string `json:"icon_url"`
+		Name      string  `json:"name" binding:"required"`
+		State     string  `json:"state" binding:"required"`
+		IconURL   *string `json:"icon_url"`
+		IsPopular bool    `json:"is_popular"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
@@ -49,9 +50,10 @@ func (vc *VenueController) CreateCity(c *gin.Context) {
 	}
 
 	city := models.City{
-		Name:    strings.TrimSpace(req.Name),
-		State:   strings.TrimSpace(req.State),
-		IconURL: req.IconURL,
+		Name:      strings.TrimSpace(req.Name),
+		State:     strings.TrimSpace(req.State),
+		IconURL:   req.IconURL,
+		IsPopular: req.IsPopular,
 	}
 
 	if err := models.CreateCity(c.Request.Context(), vc.DB, &city); err != nil {
@@ -69,6 +71,44 @@ func (vc *VenueController) CreateCity(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusCreated, gin.H{
+		"city": city,
+	})
+}
+
+func (vc *VenueController) UpdateCityPopular(c *gin.Context) {
+	id, err := strconv.Atoi(strings.TrimSpace(c.Param("id")))
+	if err != nil || id < 1 {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"error": "Invalid city id",
+		})
+		return
+	}
+
+	var req struct {
+		IsPopular bool `json:"is_popular"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"error": err.Error(),
+		})
+		return
+	}
+
+	city, err := models.UpdateCityPopular(c.Request.Context(), vc.DB, id, req.IsPopular)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			c.JSON(http.StatusNotFound, gin.H{
+				"error": "City not found",
+			})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"error": "Failed to update city",
+		})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
 		"city": city,
 	})
 }

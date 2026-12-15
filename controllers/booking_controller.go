@@ -21,7 +21,7 @@ type BookingController struct {
 	DB  *pgxpool.Pool
 	RDB *redis.Client
 }
-
+//Defines the JSON message schema sent to SeatSelection.jsx over SSE.
 type seatUpdateEvent struct {
 	ShowtimeID      string     `json:"showtime_id"`
 	ShowtimeSeatIDs []string   `json:"showtime_seat_ids"`
@@ -34,11 +34,15 @@ func NewBookingController(db *pgxpool.Pool, rdb *redis.Client) *BookingControlle
 	return &BookingController{DB: db, RDB: rdb}
 }
 
-func (bc *BookingController) publishSeatUpdate(ctx context.Context, showtimeID string, seatIDs []string, status string, lockedUntil *time.Time) {
+func (bc *BookingController) publishSeatUpdate(ctx context.Context, showtimeID string, 
+	seatIDs []string, status string, lockedUntil *time.Time) {
+	//if Redis is nil, showtimeID is blank, or seatIDs is empty.
 	if bc.RDB == nil || showtimeID == "" || len(seatIDs) == 0 {
 		return
 	}
-
+	//Marshals seatUpdateEvent into JSON and publishes
+	//  it to the per-showtime Redis channel "showtime:" + showtimeID,
+	//  which ShowtimeController.StreamSeats forwards immediately to all connected browsers.
 	payload, err := json.Marshal(seatUpdateEvent{
 		ShowtimeID:      showtimeID,
 		ShowtimeSeatIDs: seatIDs,
@@ -53,6 +57,9 @@ func (bc *BookingController) publishSeatUpdate(ctx context.Context, showtimeID s
 	_ = bc.RDB.Publish(ctx, "showtime:"+showtimeID, payload).Err()
 }
 
+//getAuthenticatedUserID (Lines 54–63): Extracts "userID" 
+// injected into gin.Context by AuthRequired middleware
+//  and verifies it is a non-empty string.
 func getAuthenticatedUserID(c *gin.Context) (string, bool) {
 	val, exists := c.Get("userID")
 	if !exists {
@@ -66,6 +73,7 @@ func getAuthenticatedUserID(c *gin.Context) (string, bool) {
 }
 
 func (bc *BookingController) LockSeats(c *gin.Context) {
+	// Verifies userID 
 	userID, ok := getAuthenticatedUserID(c)
 	if !ok {
 		c.JSON(http.StatusUnauthorized, gin.H{
@@ -73,7 +81,7 @@ func (bc *BookingController) LockSeats(c *gin.Context) {
 		})
 		return
 	}
-
+	// Binds showtime_id (required) and showtime_seat_ids (required,min=1) from JSON
 	var req struct {
 		ShowtimeID      string   `json:"showtime_id" binding:"required"`
 		ShowtimeSeatIDs []string `json:"showtime_seat_ids" binding:"required,min=1"`
@@ -84,7 +92,10 @@ func (bc *BookingController) LockSeats(c *gin.Context) {
 		})
 		return
 	}
-
+	//Duplicate & Blank Seat ID Deduplication
+	// Uses a seen map (map[string]bool) to catch duplicate seat IDs
+	// in the same payload (e.g., sending the same seat twice
+	//  to inflate or confuse lock counts) and rejects them immediately with 400 Bad Request
 	seen := make(map[string]bool, len(req.ShowtimeSeatIDs))
 	cleanSeatIDs := make([]string, 0, len(req.ShowtimeSeatIDs))
 	for _, rawID := range req.ShowtimeSeatIDs {
@@ -127,6 +138,8 @@ func (bc *BookingController) LockSeats(c *gin.Context) {
 			return
 		}
 		var pgErr *pgconn.PgError
+		//pgErr.Code == "22P02" (invalid_text_representation) 
+		// occurs if the showtime_id or seat IDs are not valid UUIDs.
 		if errors.As(err, &pgErr) && pgErr.Code == "22P02" {
 			c.JSON(http.StatusBadRequest, gin.H{
 				"error": "Invalid showtime_id or seat ID format",
@@ -138,7 +151,13 @@ func (bc *BookingController) LockSeats(c *gin.Context) {
 		})
 		return
 	}
-
+	//ensures that if a seat is locked by one user, 
+	// other users (or the same user in another browser tab) 
+	// see it as "LOCKED" immediately.
+	//Calls bc.publishSeatUpdate(..., "LOCKED", &booking.LockedUntil)
+	//  so other open browsers turn those seats grey immediately, 
+	// then returns 201 Created with the pending booking object
+	// (including locked_until for the checkout countdown timer).
 	bc.publishSeatUpdate(c.Request.Context(), booking.ShowtimeID, cleanSeatIDs, "LOCKED", &booking.LockedUntil)
 
 	c.JSON(http.StatusCreated, gin.H{
@@ -147,6 +166,7 @@ func (bc *BookingController) LockSeats(c *gin.Context) {
 }
 
 func (bc *BookingController) ConfirmBooking(c *gin.Context) {
+	//identifying if the user is authenticated or not, if not then return 401 Unauthorized
 	userID, ok := getAuthenticatedUserID(c)
 	if !ok {
 		c.JSON(http.StatusUnauthorized, gin.H{
@@ -154,7 +174,9 @@ func (bc *BookingController) ConfirmBooking(c *gin.Context) {
 		})
 		return
 	}
-
+	//reads :id (bookingID) from the path,
+	//  and requires non-empty 
+	// payment_method and payment_ref fields (400 Bad Request if omitted).
 	bookingID := c.Param("id")
 	var req struct {
 		PaymentMethod string `json:"payment_method" binding:"required"`
@@ -201,7 +223,10 @@ func (bc *BookingController) ConfirmBooking(c *gin.Context) {
 		})
 		return
 	}
-
+	// Live Broadcast & Response
+	//ensures that if a seat is booked by one user,
+	// other users (or the same user in another browser tab) 
+	// see it as "BOOKED" immediately.
 	bc.publishSeatUpdate(c.Request.Context(), booking.ShowtimeID, booking.ShowtimeSeatIDs, "BOOKED", nil)
 
 	c.JSON(http.StatusOK, gin.H{
@@ -210,6 +235,7 @@ func (bc *BookingController) ConfirmBooking(c *gin.Context) {
 }
 
 func (bc *BookingController) GetMyBookings(c *gin.Context) {
+	// Authenticates userID
 	userID, ok := getAuthenticatedUserID(c)
 	if !ok {
 		c.JSON(http.StatusUnauthorized, gin.H{
@@ -217,7 +243,8 @@ func (bc *BookingController) GetMyBookings(c *gin.Context) {
 		})
 		return
 	}
-
+	// calls models.GetUserBookings (the 7-table join query)
+	//  to return the user's upcoming and past ticket
 	bookings, err := models.GetUserBookings(c.Request.Context(), bc.DB, userID)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
@@ -233,6 +260,7 @@ func (bc *BookingController) GetMyBookings(c *gin.Context) {
 
 // handling cancel booking
 func (bc *BookingController) CancelBooking(c *gin.Context) {
+	// Reads bookingID from :id and userID from c.GetString("userID")
 	bookingID := c.Param("id")
 	userID := c.GetString("userID")
 
@@ -240,7 +268,7 @@ func (bc *BookingController) CancelBooking(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Booking ID is required"})
 		return
 	}
-
+	//if everything is valid, calls models.CancelBooking to cancel the booking and release the seats.
 	showtimeID, releasedSeatIDs, err := models.CancelBooking(c.Request.Context(), bc.DB, bookingID, userID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -250,7 +278,7 @@ func (bc *BookingController) CancelBooking(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to cancel booking"})
 		return
 	}
-
+	//live broadcast to all connected clients that the seats are now available again.
 	bc.publishSeatUpdate(c.Request.Context(), showtimeID, releasedSeatIDs, "AVAILABLE", nil)
 
 	c.JSON(http.StatusOK, gin.H{"message": "Booking cancelled and seats released"})
@@ -264,6 +292,9 @@ func (bc *BookingController) ReleaseBooking(c *gin.Context) {
 	var req struct {
 		ShowtimeSeatIDs []string `json:"showtime_seat_ids"`
 	}
+	//Parses optional showtime_seat_ids 
+	// (ignoring JSON bind errors via _ = c.ShouldBindJSON(&req) 
+	// so an empty POST body still succeeds).
 	_ = c.ShouldBindJSON(&req)
 
 	showtimeID, releasedSeatIDs, err := models.ReleasePendingBooking(
@@ -282,7 +313,7 @@ func (bc *BookingController) ReleaseBooking(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to release seats"})
 		return
 	}
-
+	//live broadcast to all connected clients that the seats are now available again.
 	bc.publishSeatUpdate(c.Request.Context(), showtimeID, releasedSeatIDs, "AVAILABLE", nil)
 
 	c.JSON(http.StatusOK, gin.H{"message": "Seats unblocked successfully"})

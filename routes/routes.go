@@ -85,6 +85,7 @@ func SetupRouter(db *pgxpool.Pool, rdb *redis.Client, cfg *config.Config) *gin.E
 			admin.DELETE("/movies/:id", movieController.DeleteMovie)
 
 			admin.POST("/cities", venueController.CreateCity)
+			admin.PATCH("/cities/:id/popular", venueController.UpdateCityPopular)
 			admin.POST("/theaters", venueController.CreateTheater)
 			admin.PUT("/theaters/:id", venueController.UpdateTheater)
 			admin.DELETE("/theaters/:id", venueController.DeleteTheater)
