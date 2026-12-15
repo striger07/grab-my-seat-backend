@@ -52,7 +52,7 @@ func (mc *MovieController) GetMovies(c *gin.Context) {
 	sortBy := strings.TrimSpace(c.Query("sort"))
 
 	//Defaults to limit = 0 (no limit, used by Home page carousels) and page = 1.
-	//Only accepts positive integers (parsedLimit > 0, parsedPage > 0) 
+	//Only accepts positive integers (parsedLimit > 0, parsedPage > 0)
 	// to prevent negative LIMIT/OFFSET SQL errors.
 	//Computes offset = (page - 1) * limit when pagination is active.
 	limit := 0
@@ -276,4 +276,16 @@ func (mc *MovieController) SubmitMovieReview(c *gin.Context) {
 		"user_ratings": avgUserRating,
 		"message":      "Review submitted successfully",
 	})
+}
+func (mc *MovieController) SetFeaturedMovie(c *gin.Context) {
+	id := c.Param("id")
+	if err := models.SetFeaturedMovie(c.Request.Context(), mc.DB, id); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "Movie not found"})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to set featured movie"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"message": "Front page movie updated"})
 }

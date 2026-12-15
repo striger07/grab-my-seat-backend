@@ -83,6 +83,7 @@ func SetupRouter(db *pgxpool.Pool, rdb *redis.Client, cfg *config.Config) *gin.E
 			admin.POST("/movies", movieController.CreateMovie)
 			admin.PUT("/movies/:id", movieController.UpdateMovie)
 			admin.DELETE("/movies/:id", movieController.DeleteMovie)
+			admin.PATCH("/movies/:id/featured", movieController.SetFeaturedMovie)
 
 			admin.POST("/cities", venueController.CreateCity)
 			admin.PATCH("/cities/:id/popular", venueController.UpdateCityPopular)
@@ -93,6 +94,7 @@ func SetupRouter(db *pgxpool.Pool, rdb *redis.Client, cfg *config.Config) *gin.E
 			admin.POST("/showtimes", showtimeController.CreateShowtime)
 			admin.PUT("/showtimes/:id", showtimeController.UpdateShowtime)
 			admin.DELETE("/showtimes/:id", showtimeController.DeleteShowtime)
+
 		}
 
 		// user can review the movie

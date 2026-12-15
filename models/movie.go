@@ -304,3 +304,25 @@ func DeleteMovie(c context.Context, db *pgxpool.Pool, id string) error {
 	}
 	return nil
 }
+
+func SetFeaturedMovie(c context.Context, db *pgxpool.Pool, movieID string) error {
+	tx, err := db.Begin(c)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(c)
+
+	if _, err := tx.Exec(c, `UPDATE movies SET is_featured = FALSE WHERE is_featured = TRUE`); err != nil {
+		return err
+	}
+
+	cmdTag, err := tx.Exec(c, `UPDATE movies SET is_featured = TRUE WHERE id = $1`, movieID)
+	if err != nil {
+		return err
+	}
+	if cmdTag.RowsAffected() == 0 {
+		return pgx.ErrNoRows
+	}
+
+	return tx.Commit(c)
+}
