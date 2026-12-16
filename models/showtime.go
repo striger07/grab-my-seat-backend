@@ -293,7 +293,7 @@ func GetShowtimesbyMovie(c context.Context, db *pgxpool.Pool, movieID string,
 		WHERE st.movie_id = $1
 		  AND st.status = 'ACTIVE'
 		  AND COALESCE(t.status, 'ACTIVE') = 'ACTIVE'
-		  AND ($4 = true OR st.start_time > NOW())
+		  AND (($4 = true AND st.end_time > NOW()) OR st.start_time > NOW())
 		  AND ($2 = 0 OR t.city_id = $2)
 		  AND ($3 = '' OR (st.start_time AT TIME ZONE 'Asia/Kolkata')::date = $3::date)
 		ORDER BY t.name ASC, st.start_time ASC
