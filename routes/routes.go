@@ -17,7 +17,11 @@ import (
 
 func SetupRouter(db *pgxpool.Pool, rdb *redis.Client, cfg *config.Config) *gin.Engine {
 	router := gin.Default()
-	allowedOrigins := []string{"https://localhost:5173", "http://localhost:5173"}
+	allowedOrigins := []string{
+		"https://localhost:5173",
+		"http://localhost:5173",
+		"http://192.168.0.196:5173",
+	}
 	if prodOrigin := strings.TrimSpace(os.Getenv("FRONTEND_URL")); prodOrigin != "" {
 		allowedOrigins = append(allowedOrigins, strings.TrimRight(prodOrigin, "/"))
 	}
@@ -66,6 +70,9 @@ func SetupRouter(db *pgxpool.Pool, rdb *redis.Client, cfg *config.Config) *gin.E
 		v1.GET("/movies/:id/showtimes", showtimeController.GetShowtimesbyMovie)
 		v1.GET("/showtimes/:id/seats", showtimeController.GetShowtimeSeats)
 		v1.GET("/showtimes/:id/stream", showtimeController.StreamSeats)
+
+		// Public E-Ticket verification (used when scanning QR codes)
+		v1.GET("/tickets/:ref", bookingController.VerifyTicket)
 
 		bookings := v1.Group("/bookings")
 		bookings.Use(middleware.AuthRequired(cfg.JWTSecret))
