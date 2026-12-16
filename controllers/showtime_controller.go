@@ -53,8 +53,10 @@ func (sc *ShowtimeController) CreateShowtime(c *gin.Context) {
 		})
 		return
 	}
-	now := time.Now()
-	startOfToday := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+	ist := time.FixedZone("IST", 5*60*60+30*60)
+	parsedTime = parsedTime.In(ist)
+	now := time.Now().In(ist)
+	startOfToday := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, ist)
 	if parsedTime.Before(startOfToday) {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"error": "Showtime and seats cannot be created before today's date",
@@ -139,6 +141,8 @@ func (sc *ShowtimeController) UpdateShowtime(c *gin.Context) {
 		})
 		return
 	}
+	ist := time.FixedZone("IST", 5*60*60+30*60)
+	parsedTime = parsedTime.In(ist)
 
 	showtime := models.ShowTime{
 		ID:         showtimeID,
@@ -201,7 +205,8 @@ func (sc *ShowtimeController) GetShowtimesbyMovie(c *gin.Context) {
 			return
 		}
 	}
-	showtimes, err := models.GetShowtimesbyMovie(c.Request.Context(), sc.DB, movieID, CityID, date)
+	includePast := strings.EqualFold(strings.TrimSpace(c.Query("include_past")), "true")
+	showtimes, err := models.GetShowtimesbyMovie(c.Request.Context(), sc.DB, movieID, CityID, date, includePast)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"error": "failed to fetch showtimes",

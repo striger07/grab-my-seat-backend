@@ -14,6 +14,15 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
+var istLocation = time.FixedZone("IST", 5*60*60+30*60)
+
+func toIST(t time.Time) time.Time {
+	if t.IsZero() {
+		return t
+	}
+	return t.In(istLocation)
+}
+
 type ShowTime struct {
 	ID         string             `json:"id"`
 	MovieID    string             `json:"movie_id"`
@@ -54,9 +63,10 @@ type ShowtimeSeatView struct {
 	Price          float64 `json:"price"`
 	Status         string  `json:"status"`
 }
-//Looks up the seat's category (SeatType) inside tierPrices 
-// (first via exact uppercase key lookup, 
-// then via case-insensitive fallback strings.EqualFold) 
+
+// Looks up the seat's category (SeatType) inside tierPrices
+// (first via exact uppercase key lookup,
+// then via case-insensitive fallback strings.EqualFold)
 // and falls back to the showtime's base Price if no tier-specific price is configured.
 func resolveTierPrice(tierPrices map[string]float64, seatType string, fallbackPrice float64) float64 {
 	if len(tierPrices) > 0 {
@@ -89,11 +99,12 @@ func CreateShowtime(c context.Context, db *pgxpool.Pool, st *ShowTime) error {
 	}
 	//here we are calculating the end time of the showtime by
 	//adding the duration of the movie and 20 minutes buffer time to the start time
+	st.StartTime = toIST(st.StartTime)
 	st.EndTime = st.StartTime.Add(time.Duration(durationMins+20) * time.Minute)
 
 	normalizedTiers := make(map[string]float64)
 	var minTierPrice float64
-	// Tracks minTierPrice: if st.Price <= 0 
+	// Tracks minTierPrice: if st.Price <= 0
 	// (e.g., an admin only entered tier prices),
 	//  st.Price automatically defaults to the lowest tier price
 	//  ("Starting at ₹X") before marshaling normalizedTiers into JSON bytes (tierPricesJSON).
@@ -171,16 +182,18 @@ func UpdateShowtime(c context.Context, db *pgxpool.Pool, st *ShowTime) error {
 	if st.MovieID == "" {
 		st.MovieID = existingMovieID
 	}
-	//Fetch Existing State & Recalculate Window: Reads existingMovieID 
-	// and existingScreenID from showtimes, recalculates EndTime 
+	//Fetch Existing State & Recalculate Window: Reads existingMovieID
+	// and existingScreenID from showtimes, recalculates EndTime
 	// using the movie's duration_mins + 20 buffer,
-	//  normalizes TierPrices, and updates the showtimes row 
+	//  normalizes TierPrices, and updates the showtimes row
 	// (again catching 23P01 if the new time window collides with another show on that screen).
 	var durationMins int
 	err = tx.QueryRow(c, `SELECT duration_mins FROM movies WHERE id = $1`, st.MovieID).Scan(&durationMins)
 	if err != nil {
 		return fmt.Errorf("movie not found")
 	}
+
+	st.StartTime = toIST(st.StartTime)
 	st.EndTime = st.StartTime.Add(time.Duration(durationMins+20) * time.Minute)
 
 	normalizedTiers := make(map[string]float64)
@@ -222,7 +235,7 @@ func UpdateShowtime(c context.Context, db *pgxpool.Pool, st *ShowTime) error {
 		}
 		return err
 	}
-	//if admin has changed the screen for the showtime, 
+	//if admin has changed the screen for the showtime,
 	// we need to delete the existing showtime_seats and create new ones for the new screen
 	if existingScreenID != st.ScreenID {
 		var bookedCount int
@@ -256,17 +269,17 @@ func UpdateShowtime(c context.Context, db *pgxpool.Pool, st *ShowTime) error {
 }
 
 func GetShowtimesbyMovie(c context.Context, db *pgxpool.Pool, movieID string,
-	cityID int, date string) ([]ShowtimeWithVenue, error) {
+	cityID int, date string, includePast bool) ([]ShowtimeWithVenue, error) {
 	//Joins showtimes st → screens sc → theaters t
 	//so the frontend can display the showtime with theater and screen details
 	// sql query:- Filters out inactive or expired shows
-	//This query powers the Theatre & Showtime Selection page 
-	// (TheatreSelection.jsx). When a user clicks "Book Tickets" on a movie, 
-	// it gathers all upcoming, active screenings across theaters along with 
+	//This query powers the Theatre & Showtime Selection page
+	// (TheatreSelection.jsx). When a user clicks "Book Tickets" on a movie,
+	// it gathers all upcoming, active screenings across theaters along with
 	// their venue details and pricing tiers.
 	//showtimes only stores screen_id, not theater_id or city_id.
 	// Joining screens (st.screen_id = sc.id) and then theaters
-	//  (sc.theater_id = t.id) brings in the auditorium name (screen_name), 
+	//  (sc.theater_id = t.id) brings in the auditorium name (screen_name),
 	// theater name, street address, and city_id in one query.
 	query := `
 		SELECT
@@ -280,12 +293,12 @@ func GetShowtimesbyMovie(c context.Context, db *pgxpool.Pool, movieID string,
 		WHERE st.movie_id = $1
 		  AND st.status = 'ACTIVE'
 		  AND COALESCE(t.status, 'ACTIVE') = 'ACTIVE'
-		  AND st.start_time > NOW()
+		  AND ($4 = true OR st.start_time > NOW())
 		  AND ($2 = 0 OR t.city_id = $2)
-		  AND ($3 = '' OR st.start_time::date = $3::date)
+		  AND ($3 = '' OR (st.start_time AT TIME ZONE 'Asia/Kolkata')::date = $3::date)
 		ORDER BY t.name ASC, st.start_time ASC
 	`
-	rows, err := db.Query(c, query, movieID, cityID, date)
+	rows, err := db.Query(c, query, movieID, cityID, date, includePast)
 	if err != nil {
 		return nil, err
 	}
@@ -305,6 +318,8 @@ func GetShowtimesbyMovie(c context.Context, db *pgxpool.Pool, movieID string,
 		if err != nil {
 			return nil, err
 		}
+		item.StartTime = toIST(item.StartTime)
+		item.EndTime = toIST(item.EndTime)
 		//PostgreSQL stores tier_prices as a JSONB column
 		//  (for example: {"BASIC": 180, "PRIME": 250, "RECLINER": 420}),
 		//  which pgx returns as raw UTF-8 bytes (tierBytes []byte).
@@ -341,6 +356,8 @@ func GetShowtimeByID(c context.Context, db *pgxpool.Pool, showtimeID string) (*S
 	if err != nil {
 		return nil, err
 	}
+	item.StartTime = toIST(item.StartTime)
+	item.EndTime = toIST(item.EndTime)
 	item.TierPrices = map[string]float64{}
 	if len(tierBytes) > 0 {
 		_ = json.Unmarshal(tierBytes, &item.TierPrices)

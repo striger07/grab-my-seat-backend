@@ -404,7 +404,7 @@ func CancelBooking(c context.Context, db *pgxpool.Pool,
 		  AND b.id = $1
 		  AND b.user_id = $2
 		  AND UPPER(b.status) != 'CANCELLED'
-		  AND st.start_time > NOW()
+		  AND st.start_time > NOW() + INTERVAL '10 minutes'
 	`, bookingID, userID)
 	if err != nil {
 		return "", nil, err
