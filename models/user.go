@@ -4,7 +4,6 @@ import (
 	"context"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -102,20 +101,4 @@ func UpdateUserProfile(ctx context.Context, db *pgxpool.Pool, id, fullname, avat
 		return nil, err
 	}
 	return &u, nil
-}
-func UpdateUserPassword(ctx context.Context, db *pgxpool.Pool, id, passwordHash string) error {
-	query := `
-	UPDATE users
-	SET password_hash = $1,
-	    updated_at = NOW()
-	WHERE id = $2
-	`
-	tag, err := db.Exec(ctx, query, passwordHash, id)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() == 0 {
-		return pgx.ErrNoRows
-	}
-	return nil
 }
