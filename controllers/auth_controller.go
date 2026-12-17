@@ -35,7 +35,7 @@ func generateJWT(user *models.User, secret string) (string, error) {
 	claims := jwt.MapClaims{
 		"user_id": user.ID,
 		"role":    user.Role,
-		"exp":     time.Now().Add(7 * 24 * time.Hour).Unix(),
+		"exp":     time.Now().Add(1 * 24 * time.Hour).Unix(),
 	}
 	//prepares the token header(HS256 ALGORITHM) and payload
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
