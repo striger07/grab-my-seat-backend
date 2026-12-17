@@ -1,0 +1,15 @@
+DROP TABLE IF EXISTS public.showtime_seats CASCADE;
+DROP TABLE IF EXISTS public.bookings CASCADE;
+DROP TABLE IF EXISTS public.movie_ratings CASCADE;
+DROP TABLE IF EXISTS public.movie_reviews CASCADE;
+DROP TABLE IF EXISTS public.showtimes CASCADE;
+DROP TABLE IF EXISTS public.seats CASCADE;
+DROP TABLE IF EXISTS public.screens CASCADE;
+DROP TABLE IF EXISTS public.theaters CASCADE;
+DROP TABLE IF EXISTS public.cities CASCADE;
+DROP TABLE IF EXISTS public.movies CASCADE;
+DROP TABLE IF EXISTS public.users CASCADE;
+
+DROP SEQUENCE IF EXISTS public.cities_id_seq CASCADE;
+
+DROP EXTENSION IF EXISTS btree_gist;
