@@ -21,6 +21,7 @@ type Movie struct {
 	Languages    []string  `json:"languages"`
 	Formats      []string  `json:"formats"`
 	SectionTag   string    `json:"section_tag"`
+	IsFeatured   bool      `json:"is_featured"`
 	ReleaseDate  time.Time `json:"release_date"`
 	CreatedAt    time.Time `json:"created_at"`
 }
@@ -174,7 +175,7 @@ func GetMovies(c context.Context, db *pgxpool.Pool, sectionTag,
 	//  while passing limit = 10 paginates cleanly for MoviesList and AdminDashboard.
 	query := `
 		SELECT id, title, description, certificate, poster_url, rating, user_ratings, duration_mins,
-		       genres, languages, formats, section_tag, release_date, created_at
+		       genres, languages, formats, section_tag, COALESCE(is_featured, FALSE), release_date, created_at
 		FROM movies
 		WHERE ($1 = '' OR section_tag = $1)
 		  AND ($2 = '' OR $2 = ANY(languages))
@@ -200,7 +201,7 @@ func GetMovies(c context.Context, db *pgxpool.Pool, sectionTag,
 		err := rows.Scan(
 			&m.ID, &m.Title, &m.Description, &m.Certificates, &m.PosterURL, &m.Rating,
 			&m.UserRatings, &m.DurationMins, &m.Genres, &m.Languages, &m.Formats,
-			&m.SectionTag, &m.ReleaseDate, &m.CreatedAt,
+			&m.SectionTag, &m.IsFeatured, &m.ReleaseDate, &m.CreatedAt,
 		)
 		if err != nil {
 			return nil, 0, err
@@ -218,7 +219,7 @@ func GetMoviesbyID(c context.Context, db *pgxpool.Pool, id string) (*Movie, erro
 	// returning a pointer to a Movie struct or an error if not found.
 	query := `
 		SELECT id, title, description, certificate, poster_url, rating, user_ratings, duration_mins,
-		       genres, languages, formats, section_tag, release_date, created_at
+		       genres, languages, formats, section_tag, COALESCE(is_featured, FALSE), release_date, created_at
 		FROM movies
 		WHERE id = $1
 	`
@@ -226,7 +227,7 @@ func GetMoviesbyID(c context.Context, db *pgxpool.Pool, id string) (*Movie, erro
 	err := db.QueryRow(c, query, id).Scan(
 		&m.ID, &m.Title, &m.Description, &m.Certificates, &m.PosterURL, &m.Rating,
 		&m.UserRatings, &m.DurationMins, &m.Genres, &m.Languages, &m.Formats,
-		&m.SectionTag, &m.ReleaseDate, &m.CreatedAt,
+		&m.SectionTag, &m.IsFeatured, &m.ReleaseDate, &m.CreatedAt,
 	)
 	if err != nil {
 		return nil, err
@@ -251,12 +252,12 @@ func CreateMovie(c context.Context, db *pgxpool.Pool, m *Movie) error {
 			duration_mins, genres, languages, formats, section_tag, release_date
 		)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-		RETURNING id, user_ratings, created_at
+		RETURNING id, user_ratings, COALESCE(is_featured, FALSE), created_at
 	`
 	return db.QueryRow(c, query,
 		m.Title, m.Description, m.Certificates, m.PosterURL, m.Rating,
 		m.DurationMins, m.Genres, m.Languages, m.Formats, m.SectionTag, m.ReleaseDate,
-	).Scan(&m.ID, &m.UserRatings, &m.CreatedAt)
+	).Scan(&m.ID, &m.UserRatings, &m.IsFeatured, &m.CreatedAt)
 }
 
 func UpdateMovie(c context.Context, db *pgxpool.Pool, m *Movie) (*Movie, error) {
@@ -277,7 +278,7 @@ func UpdateMovie(c context.Context, db *pgxpool.Pool, m *Movie) (*Movie, error) 
 		    formats = $9, section_tag = $10, release_date = $11
 		WHERE id = $12
 		RETURNING id, title, description, certificate, poster_url, rating, user_ratings,
-		          duration_mins, genres, languages, formats, section_tag, release_date, created_at
+		          duration_mins, genres, languages, formats, section_tag, COALESCE(is_featured, FALSE), release_date, created_at
 	`
 	var updated Movie
 	err := db.QueryRow(c, query,
@@ -286,7 +287,7 @@ func UpdateMovie(c context.Context, db *pgxpool.Pool, m *Movie) (*Movie, error) 
 	).Scan(
 		&updated.ID, &updated.Title, &updated.Description, &updated.Certificates, &updated.PosterURL,
 		&updated.Rating, &updated.UserRatings, &updated.DurationMins, &updated.Genres, &updated.Languages,
-		&updated.Formats, &updated.SectionTag, &updated.ReleaseDate, &updated.CreatedAt,
+		&updated.Formats, &updated.SectionTag, &updated.IsFeatured, &updated.ReleaseDate, &updated.CreatedAt,
 	)
 	if err != nil {
 		return nil, err

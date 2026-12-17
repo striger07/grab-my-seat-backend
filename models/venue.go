@@ -44,7 +44,7 @@ type Seat struct {
 
 // SeatTierConfig is a helper struct passed
 //
-//	by the admin UI/seeder to configure custom tiers
+//	by the admin UI to configure custom tiers
 type SeatTierConfig struct {
 	Label       string `json:"label"`
 	RowsCount   int    `json:"rows_count"`

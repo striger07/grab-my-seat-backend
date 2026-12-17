@@ -58,6 +58,9 @@ func (ac *AuthController) Register(c *gin.Context) {
 
 	email := strings.ToLower(strings.TrimSpace(req.Email))
 	//hashing the password
+	//bcrypt.GenerateFromPassword takes a byte slice ([]byte) for two main reasons:
+	// Cryptographic algorithms work on raw bytes, not text
+	//Memory mutability (security best practice)
 	hashedBytes, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to process password"})
@@ -109,7 +112,6 @@ func (ac *AuthController) Login(c *gin.Context) {
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) { // if no rows matches with that email then we will return that error
 			//here we have write invalid email or password instead of mail not found
-			//so that our error cant be exposed to attackers
 			c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid email or password"})
 			return
 		}
