@@ -588,10 +588,12 @@ func main() {
 	}
 	now := time.Now().In(ist)
 
+	// 6. Schedule Showtimes Across Active Movies & Theatres for Dec 17, 18, and 19, 2026
+	// ...
 	targetDates := []time.Time{
-		time.Date(2026, time.December, 14, 0, 0, 0, 0, ist),
-		time.Date(2026, time.December, 15, 0, 0, 0, 0, ist),
-		time.Date(2026, time.December, 16, 0, 0, 0, 0, ist),
+		time.Date(2026, time.December, 17, 0, 0, 0, 0, ist),
+		time.Date(2026, time.December, 18, 0, 0, 0, 0, ist),
+		time.Date(2026, time.December, 19, 0, 0, 0, 0, ist),
 	}
 	slotHours := []int{11, 15, 19, 22}
 	createdShowtimes := 0
@@ -644,5 +646,5 @@ func main() {
 		}
 	}
 
-	fmt.Printf("Done! Scheduled %d new showtimes for Dec 14, 15, and 16.\n", createdShowtimes)
+	fmt.Printf("Done! Scheduled %d new showtimes for Dec 17, 18, and 19.\n", createdShowtimes)
 }
