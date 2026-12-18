@@ -38,6 +38,8 @@ func Load() *Config {
 	if frontendURL == "" {
 		frontendURL = "http://localhost:5173"
 	}
+	//It checks your environment variables (or .env file) for REDIS_ADDR
+
 	redisAddr := os.Getenv("REDIS_ADDR")
 	if redisAddr == "" {
 		redisAddr = "localhost:6379"

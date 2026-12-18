@@ -1,9 +1,10 @@
-package controllers
+package handlers
 
 import (
 	"errors"
 	"io"
-	"movie-booking-backend/models"
+	"movie-booking-backend/internal/models"
+	"movie-booking-backend/internal/repository"
 	"net/http"
 	"strconv"
 	"strings"
@@ -16,15 +17,15 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-type ShowtimeController struct {
+type ShowtimeHandler struct {
 	DB  *pgxpool.Pool
 	RDB *redis.Client
 }
 
-func NewShowtimeController(db *pgxpool.Pool, rdb *redis.Client) *ShowtimeController {
-	return &ShowtimeController{DB: db, RDB: rdb}
+func NewShowtimeHandler(db *pgxpool.Pool, rdb *redis.Client) *ShowtimeHandler {
+	return &ShowtimeHandler{DB: db, RDB: rdb}
 }
-func (sc *ShowtimeController) CreateShowtime(c *gin.Context) {
+func (sc *ShowtimeHandler) CreateShowtime(c *gin.Context) {
 	var req struct {
 		MovieID    string             `json:"movie_id" binding:"required"`
 		ScreenID   string             `json:"screen_id" binding:"required"`
@@ -72,7 +73,7 @@ func (sc *ShowtimeController) CreateShowtime(c *gin.Context) {
 		Price:      req.Price,
 		TierPrices: req.TierPrices,
 	}
-	if err := models.CreateShowtime(c.Request.Context(), sc.DB, &showtime); err != nil {
+	if err := repository.CreateShowtime(c.Request.Context(), sc.DB, &showtime); err != nil {
 		var pgErr *pgconn.PgError
 		//pgErr.Code == "23503" (foreign_key_violation):
 		// movie_id or screen_id does not exist → 400 Bad Request.
@@ -106,7 +107,7 @@ func (sc *ShowtimeController) CreateShowtime(c *gin.Context) {
 		"showtime": showtime,
 	})
 }
-func (sc *ShowtimeController) UpdateShowtime(c *gin.Context) {
+func (sc *ShowtimeHandler) UpdateShowtime(c *gin.Context) {
 	showtimeID := c.Param("id")
 	if showtimeID == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Showtime ID is required"})
@@ -155,7 +156,7 @@ func (sc *ShowtimeController) UpdateShowtime(c *gin.Context) {
 		TierPrices: req.TierPrices,
 	}
 
-	if err := models.UpdateShowtime(c.Request.Context(), sc.DB, &showtime); err != nil {
+	if err := repository.UpdateShowtime(c.Request.Context(), sc.DB, &showtime); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "Showtime not found"})
 			return
@@ -183,7 +184,7 @@ func (sc *ShowtimeController) UpdateShowtime(c *gin.Context) {
 		"showtime": showtime,
 	})
 }
-func (sc *ShowtimeController) GetShowtimesbyMovie(c *gin.Context) {
+func (sc *ShowtimeHandler) GetShowtimesbyMovie(c *gin.Context) {
 	movieID := c.Param("id")
 	CityID := 0
 	if cityIDStr := strings.TrimSpace(c.Query("city_id")); cityIDStr != "" {
@@ -206,7 +207,7 @@ func (sc *ShowtimeController) GetShowtimesbyMovie(c *gin.Context) {
 		}
 	}
 	includePast := strings.EqualFold(strings.TrimSpace(c.Query("include_past")), "true")
-	showtimes, err := models.GetShowtimesbyMovie(c.Request.Context(), sc.DB, movieID, CityID, date, includePast)
+	showtimes, err := repository.GetShowtimesbyMovie(c.Request.Context(), sc.DB, movieID, CityID, date, includePast)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"error": "failed to fetch showtimes",
@@ -217,16 +218,16 @@ func (sc *ShowtimeController) GetShowtimesbyMovie(c *gin.Context) {
 		"showtimes": showtimes,
 	})
 }
-func (sc *ShowtimeController) GetShowtimeSeats(c *gin.Context) {
+func (sc *ShowtimeHandler) GetShowtimeSeats(c *gin.Context) {
 	showtimeID := c.Param("id")
-	seats, err := models.GetShowtimeSeats(c.Request.Context(), sc.DB, sc.RDB, showtimeID)
+	seats, err := repository.GetShowtimeSeats(c.Request.Context(), sc.DB, sc.RDB, showtimeID)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"error": "Failed to fetch showtime seats",
 		})
 		return
 	}
-	showtime, _ := models.GetShowtimeByID(c.Request.Context(), sc.DB, showtimeID)
+	showtime, _ := repository.GetShowtimeByID(c.Request.Context(), sc.DB, showtimeID)
 	c.JSON(http.StatusOK, gin.H{
 		"showtime": showtime,
 		"seats":    seats,
@@ -238,7 +239,7 @@ func (sc *ShowtimeController) GetShowtimeSeats(c *gin.Context) {
 //
 //	between your Go backend and each viewer's browser,
 //	pushing live seat changes from Redis Pub/Sub the moment they occur.
-func (sc *ShowtimeController) StreamSeats(c *gin.Context) {
+func (sc *ShowtimeHandler) StreamSeats(c *gin.Context) {
 	//extracts the showtime UUID from the URL
 	showtimeID := c.Param("id")
 	//ctx := c.Request.Context() grabs the HTTP request context,
@@ -298,14 +299,14 @@ func (sc *ShowtimeController) StreamSeats(c *gin.Context) {
 		}
 	})
 }
-func (sc *ShowtimeController) DeleteShowtime(c *gin.Context) {
+func (sc *ShowtimeHandler) DeleteShowtime(c *gin.Context) {
 	showtimeID := c.Param("id")
 	if showtimeID == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Showtime ID is required"})
 		return
 	}
 
-	if err := models.DeleteShowtime(c.Request.Context(), sc.DB, showtimeID); err != nil {
+	if err := repository.DeleteShowtime(c.Request.Context(), sc.DB, showtimeID); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "Showtime not found"})
 			return

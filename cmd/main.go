@@ -3,8 +3,9 @@ package main
 import (
 	"errors"
 	"log"
-	"movie-booking-backend/config"
-	"movie-booking-backend/routes"
+	"movie-booking-backend/internal/repository"
+	"movie-booking-backend/internal/routes"
+	"movie-booking-backend/pkg/config"
 
 	"github.com/golang-migrate/migrate/v4"
 	_ "github.com/golang-migrate/migrate/v4/database/postgres"
@@ -34,7 +35,7 @@ func runMigrations(databaseURL string) {
 
 func main() {
 	cfg := config.Load()
-	db, err := config.ConnectDB(cfg.DatabaseURL)
+	db, err := repository.ConnectDB(cfg.DatabaseURL)
 	if err != nil {
 		log.Fatalf("Failed to connect to database:%v", err)
 	}
@@ -42,7 +43,7 @@ func main() {
 
 	runMigrations(cfg.DatabaseURL)
 
-	rdb := config.InitRedis(cfg.RedisAddr)
+	rdb := repository.InitRedis(cfg.RedisAddr)
 	defer rdb.Close()
 
 	router := routes.SetupRouter(db, rdb, cfg)

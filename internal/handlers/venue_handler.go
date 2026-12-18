@@ -1,4 +1,4 @@
-package controllers
+package handlers
 
 import (
 	"errors"
@@ -6,7 +6,8 @@ import (
 	"strconv"
 	"strings"
 
-	"movie-booking-backend/models"
+	"movie-booking-backend/internal/models"
+	"movie-booking-backend/internal/repository"
 
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5"
@@ -14,16 +15,16 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-type VenueController struct {
+type VenueHandler struct {
 	DB *pgxpool.Pool
 }
 
-func NewVenueController(db *pgxpool.Pool) *VenueController {
-	return &VenueController{DB: db}
+func NewVenueHandler(db *pgxpool.Pool) *VenueHandler {
+	return &VenueHandler{DB: db}
 }
 
-func (vc *VenueController) GetCities(c *gin.Context) {
-	cities, err := models.GetCities(c.Request.Context(), vc.DB)
+func (vc *VenueHandler) GetCities(c *gin.Context) {
+	cities, err := repository.GetCities(c.Request.Context(), vc.DB)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"error": "Failed to fetch cities",
@@ -35,7 +36,7 @@ func (vc *VenueController) GetCities(c *gin.Context) {
 	})
 }
 
-func (vc *VenueController) CreateCity(c *gin.Context) {
+func (vc *VenueHandler) CreateCity(c *gin.Context) {
 	var req struct {
 		Name      string  `json:"name" binding:"required"`
 		State     string  `json:"state" binding:"required"`
@@ -56,7 +57,7 @@ func (vc *VenueController) CreateCity(c *gin.Context) {
 		IsPopular: req.IsPopular,
 	}
 
-	if err := models.CreateCity(c.Request.Context(), vc.DB, &city); err != nil {
+	if err := repository.CreateCity(c.Request.Context(), vc.DB, &city); err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23505" { //23505 is the code for duplicates in ps
 			c.JSON(http.StatusConflict, gin.H{
@@ -75,7 +76,7 @@ func (vc *VenueController) CreateCity(c *gin.Context) {
 	})
 }
 
-func (vc *VenueController) UpdateCityPopular(c *gin.Context) {
+func (vc *VenueHandler) UpdateCityPopular(c *gin.Context) {
 	id, err := strconv.Atoi(strings.TrimSpace(c.Param("id")))
 	if err != nil || id < 1 {
 		c.JSON(http.StatusBadRequest, gin.H{
@@ -94,7 +95,7 @@ func (vc *VenueController) UpdateCityPopular(c *gin.Context) {
 		return
 	}
 
-	city, err := models.UpdateCityPopular(c.Request.Context(), vc.DB, id, req.IsPopular)
+	city, err := repository.UpdateCityPopular(c.Request.Context(), vc.DB, id, req.IsPopular)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			c.JSON(http.StatusNotFound, gin.H{
@@ -113,7 +114,7 @@ func (vc *VenueController) UpdateCityPopular(c *gin.Context) {
 	})
 }
 
-func (vc *VenueController) GetTheaters(c *gin.Context) {
+func (vc *VenueHandler) GetTheaters(c *gin.Context) {
 	cityID := 0
 	if cityIDStr := strings.TrimSpace(c.Query("city_id")); cityIDStr != "" && !strings.EqualFold(cityIDStr, "ALL") {
 		parsed, err := strconv.Atoi(cityIDStr)
@@ -152,7 +153,7 @@ func (vc *VenueController) GetTheaters(c *gin.Context) {
 		offset = (page - 1) * limit
 	}
 
-	theaters, total, err := models.GetTheatersbyCity(c.Request.Context(), vc.DB, cityID, state, citySearch, theaterSearch, sortBy, limit, offset)
+	theaters, total, err := repository.GetTheatersbyCity(c.Request.Context(), vc.DB, cityID, state, citySearch, theaterSearch, sortBy, limit, offset)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"error": "Failed to fetch theaters",
@@ -168,7 +169,7 @@ func (vc *VenueController) GetTheaters(c *gin.Context) {
 	})
 }
 
-func (vc *VenueController) CreateTheater(c *gin.Context) {
+func (vc *VenueHandler) CreateTheater(c *gin.Context) {
 	var req struct {
 		CityID  int     `json:"city_id" binding:"required,min=1"`
 		Name    string  `json:"name" binding:"required"`
@@ -191,7 +192,7 @@ func (vc *VenueController) CreateTheater(c *gin.Context) {
 		Status:  strings.TrimSpace(req.Status),
 	}
 
-	if err := models.CreateTheater(c.Request.Context(), vc.DB, &theater); err != nil {
+	if err := repository.CreateTheater(c.Request.Context(), vc.DB, &theater); err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
 			c.JSON(http.StatusConflict, gin.H{
@@ -216,7 +217,7 @@ func (vc *VenueController) CreateTheater(c *gin.Context) {
 	})
 }
 
-func (vc *VenueController) UpdateTheater(c *gin.Context) {
+func (vc *VenueHandler) UpdateTheater(c *gin.Context) {
 	id := c.Param("id")
 
 	var req struct {
@@ -242,7 +243,7 @@ func (vc *VenueController) UpdateTheater(c *gin.Context) {
 		Status:  strings.TrimSpace(req.Status),
 	}
 
-	if err := models.UpdateTheater(c.Request.Context(), vc.DB, &theater); err != nil {
+	if err := repository.UpdateTheater(c.Request.Context(), vc.DB, &theater); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			c.JSON(http.StatusNotFound, gin.H{
 				"error": "Theater not found",
@@ -273,10 +274,10 @@ func (vc *VenueController) UpdateTheater(c *gin.Context) {
 	})
 }
 
-func (vc *VenueController) DeleteTheater(c *gin.Context) {
+func (vc *VenueHandler) DeleteTheater(c *gin.Context) {
 	id := c.Param("id")
 
-	if err := models.DeleteTheater(c.Request.Context(), vc.DB, id); err != nil {
+	if err := repository.DeleteTheater(c.Request.Context(), vc.DB, id); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			c.JSON(http.StatusNotFound, gin.H{
 				"error": "Theater not found",
@@ -294,9 +295,9 @@ func (vc *VenueController) DeleteTheater(c *gin.Context) {
 	})
 }
 
-func (vc *VenueController) GetScreens(c *gin.Context) {
+func (vc *VenueHandler) GetScreens(c *gin.Context) {
 	theatreID := c.Param("id")
-	screens, err := models.GetScreensbyTheater(c.Request.Context(), vc.DB, theatreID)
+	screens, err := repository.GetScreensbyTheater(c.Request.Context(), vc.DB, theatreID)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"error": "Failed to fetch screens",
@@ -308,7 +309,7 @@ func (vc *VenueController) GetScreens(c *gin.Context) {
 	})
 }
 
-func (vc *VenueController) CreateScreen(c *gin.Context) {
+func (vc *VenueHandler) CreateScreen(c *gin.Context) {
 	theaterID := c.Param("id")
 
 	var req struct {
@@ -327,7 +328,7 @@ func (vc *VenueController) CreateScreen(c *gin.Context) {
 		Name:      strings.TrimSpace(req.Name),
 	}
 
-	if err := models.CreateScreenWithSeats(c.Request.Context(), vc.DB, &screen, req.RowsCount, req.SeatsPerRow, req.Tiers); err != nil {
+	if err := repository.CreateScreenWithSeats(c.Request.Context(), vc.DB, &screen, req.RowsCount, req.SeatsPerRow, req.Tiers); err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23503" {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid theater_id: theater does not exist"})

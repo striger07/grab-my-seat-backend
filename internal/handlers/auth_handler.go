@@ -1,50 +1,34 @@
-package controllers
+package handlers
 
 import (
 	"errors"
 	"net/http"
 	"strings"
-	"time"
 
-	"movie-booking-backend/config"
-	"movie-booking-backend/models"
+	"movie-booking-backend/internal/repository"
+	"movie-booking-backend/pkg/config"
+	"movie-booking-backend/pkg/security"
 
 	"github.com/gin-gonic/gin"
-	"github.com/golang-jwt/jwt/v5"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"golang.org/x/crypto/bcrypt"
 	"google.golang.org/api/idtoken"
 )
 
-type AuthController struct {
+type AuthHandler struct {
 	DB  *pgxpool.Pool
 	Cfg *config.Config
 }
 
 // not creating db(pool) and cfg(config) globally
 // instead we are assigning values
-func NewAuthController(db *pgxpool.Pool, cfg *config.Config) *AuthController {
-	return &AuthController{DB: db, Cfg: cfg}
-}
-
-// this is where jwt is created
-func generateJWT(user *models.User, secret string) (string, error) {
-	//here we are passing 3 things to payload
-	claims := jwt.MapClaims{
-		"user_id": user.ID,
-		"role":    user.Role,
-		"exp":     time.Now().Add(1 * 24 * time.Hour).Unix(),
-	}
-	//prepares the token header(HS256 ALGORITHM) and payload
-	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
-	//stamps your jwt signature onto the end and returns the final xxxxxx.yyyyyy.zzzzzz string
-	return token.SignedString([]byte(secret))
+func NewAuthHandler(db *pgxpool.Pool, cfg *config.Config) *AuthHandler {
+	return &AuthHandler{DB: db, Cfg: cfg}
 }
 
 // creating a new email account
-func (ac *AuthController) Register(c *gin.Context) {
+func (ac *AuthHandler) Register(c *gin.Context) {
 	//parsing and validating json
 	var req struct {
 		FullName string `json:"full_name" binding:"required"`
@@ -61,13 +45,19 @@ func (ac *AuthController) Register(c *gin.Context) {
 	//bcrypt.GenerateFromPassword takes a byte slice ([]byte) for two main reasons:
 	// Cryptographic algorithms work on raw bytes, not text
 	//Memory mutability (security best practice)
-	hashedBytes, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
+	//strings are immutable in Go.
+	// This is a security feature to prevent
+	// accidental exposure of sensitive data
+	// like passwords. By converting the password
+	// to a byte slice, we can overwrite the memory
+	// after use, reducing the risk of leaving sensitive data in memory.
+	hashedPassword, err := security.HashPassword(req.Password)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to process password"})
 		return
 	}
 	//inserting and catching duplicate emails
-	user, err := models.CreateEmailUser(c.Request.Context(), ac.DB, strings.TrimSpace(req.FullName), email, string(hashedBytes))
+	user, err := repository.CreateEmailUser(c.Request.Context(), ac.DB, strings.TrimSpace(req.FullName), email, hashedPassword)
 	if err != nil {
 
 		var pgErr *pgconn.PgError
@@ -83,7 +73,7 @@ func (ac *AuthController) Register(c *gin.Context) {
 		return
 	}
 	//creating jwt for the user
-	token, err := generateJWT(user, ac.Cfg.JWTSecret)
+	token, err := security.GenerateJWT(user.ID, user.Role, ac.Cfg.JWTSecret)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to generate token"})
 		return
@@ -96,7 +86,7 @@ func (ac *AuthController) Register(c *gin.Context) {
 }
 
 // login page where we verify user and password
-func (ac *AuthController) Login(c *gin.Context) {
+func (ac *AuthHandler) Login(c *gin.Context) {
 	//again creating struct so that we can pass values into our user.go methods
 	var req struct {
 		Email    string `json:"email" binding:"required,email"`
@@ -108,7 +98,7 @@ func (ac *AuthController) Login(c *gin.Context) {
 	}
 
 	email := strings.ToLower(strings.TrimSpace(req.Email))
-	user, err := models.FindUserByEmail(c.Request.Context(), ac.DB, email) //passing mail
+	user, err := repository.FindUserByEmail(c.Request.Context(), ac.DB, email) //passing mail
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) { // if no rows matches with that email then we will return that error
 			//here we have write invalid email or password instead of mail not found
@@ -129,13 +119,13 @@ func (ac *AuthController) Login(c *gin.Context) {
 	//Remember in models/user.go, Passwordhash was defined as *string (a pointer).
 	//Putting * in front (*user.Passwordhash) dereferences the pointer to grab the
 	// actual string stored at that memory address.
-	if err := bcrypt.CompareHashAndPassword([]byte(*user.Passwordhash), []byte(req.Password)); err != nil {
+	if err := security.CheckPassword(*user.Passwordhash, req.Password); err != nil {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid email or password"})
 		return
 	}
 	//then if all the things are fine
 	//we will generate jwt for that particular user
-	token, err := generateJWT(user, ac.Cfg.JWTSecret)
+	token, err := security.GenerateJWT(user.ID, user.Role, ac.Cfg.JWTSecret)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to generate token"})
 		return
@@ -148,7 +138,7 @@ func (ac *AuthController) Login(c *gin.Context) {
 }
 
 // verifying google sign in
-func (ac *AuthController) GoogleLogin(c *gin.Context) {
+func (ac *AuthHandler) GoogleLogin(c *gin.Context) {
 	//again creating struct so that we can pass values into our user.go methods
 	var req struct {
 		IDToken string `json:"id_token" binding:"required"`
@@ -175,7 +165,7 @@ func (ac *AuthController) GoogleLogin(c *gin.Context) {
 		return
 	}
 
-	user, err := models.UpsertGoogleUser(
+	user, err := repository.UpsertGoogleUser(
 		c.Request.Context(),
 		ac.DB,
 		fullName,
@@ -188,7 +178,7 @@ func (ac *AuthController) GoogleLogin(c *gin.Context) {
 		return
 	}
 	//if all things are fine generate jwt for that specific user
-	token, err := generateJWT(user, ac.Cfg.JWTSecret)
+	token, err := security.GenerateJWT(user.ID, user.Role, ac.Cfg.JWTSecret)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to generate token"})
 		return
@@ -201,9 +191,9 @@ func (ac *AuthController) GoogleLogin(c *gin.Context) {
 }
 
 // getting users profile
-func (ac *AuthController) GetMe(c *gin.Context) {
+func (ac *AuthHandler) GetMe(c *gin.Context) {
 	userID := c.GetString("userID")
-	user, err := models.FindUserByID(c.Request.Context(), ac.DB, userID)
+	user, err := repository.FindUserByID(c.Request.Context(), ac.DB, userID)
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "User not found"})
 		return
@@ -212,7 +202,7 @@ func (ac *AuthController) GetMe(c *gin.Context) {
 }
 
 // updating user profile
-func (ac *AuthController) UpdateMe(c *gin.Context) {
+func (ac *AuthHandler) UpdateMe(c *gin.Context) {
 	userID := c.GetString("userID")
 	var req struct {
 		FullName  string `json:"full_name"`
@@ -223,7 +213,7 @@ func (ac *AuthController) UpdateMe(c *gin.Context) {
 		return
 	}
 
-	user, err := models.UpdateUserProfile(c.Request.Context(), ac.DB, userID, strings.TrimSpace(req.FullName), strings.TrimSpace(req.AvatarURL))
+	user, err := repository.UpdateUserProfile(c.Request.Context(), ac.DB, userID, strings.TrimSpace(req.FullName), strings.TrimSpace(req.AvatarURL))
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update profile"})
 		return

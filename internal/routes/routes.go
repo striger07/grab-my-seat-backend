@@ -1,9 +1,10 @@
 package routes
 
 import (
-	"movie-booking-backend/config"
-	"movie-booking-backend/controllers"
-	"movie-booking-backend/middleware"
+	"movie-booking-backend/internal/handlers"
+	"movie-booking-backend/pkg/config"
+	"movie-booking-backend/pkg/middleware"
+
 	"net/http"
 	"os"
 	"strings"
@@ -33,11 +34,11 @@ func SetupRouter(db *pgxpool.Pool, rdb *redis.Client, cfg *config.Config) *gin.E
 		AllowCredentials: true,
 		MaxAge:           12 * time.Hour,
 	}))
-	authController := controllers.NewAuthController(db, cfg)
-	movieController := controllers.NewMovieController(db)
-	venueController := controllers.NewVenueController(db)
-	showtimeController := controllers.NewShowtimeController(db, rdb)
-	bookingController := controllers.NewBookingController(db, rdb)
+	authController := handlers.NewAuthHandler(db, cfg)
+	movieController := handlers.NewMovieController(db)
+	venueController := handlers.NewVenueHandler(db)
+	showtimeController := handlers.NewShowtimeHandler(db, rdb)
+	bookingController := handlers.NewBookingHandler(db, rdb)
 	v1 := router.Group("/api/v1")
 	{
 		v1.GET("/health", func(c *gin.Context) {

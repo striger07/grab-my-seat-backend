@@ -1,4 +1,4 @@
-package controllers
+package handlers
 
 import (
 	"errors"
@@ -7,7 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"movie-booking-backend/models"
+	"movie-booking-backend/internal/models"
+	"movie-booking-backend/internal/repository"
 
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5"
@@ -73,7 +74,7 @@ func (mc *MovieController) GetMovies(c *gin.Context) {
 		offset = (page - 1) * limit
 	}
 
-	movies, total, err := models.GetMovies(c.Request.Context(), mc.DB, section, language, genre, search, sortBy, limit, offset)
+	movies, total, err := repository.GetMovies(c.Request.Context(), mc.DB, section, language, genre, search, sortBy, limit, offset)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"error": "Failed to fetch movies",
@@ -92,7 +93,7 @@ func (mc *MovieController) GetMovies(c *gin.Context) {
 func (mc *MovieController) GetMoviesbyID(c *gin.Context) {
 	id := c.Param("id")
 
-	movie, err := models.GetMoviesbyID(c.Request.Context(), mc.DB, id)
+	movie, err := repository.GetMoviesbyID(c.Request.Context(), mc.DB, id)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			c.JSON(http.StatusNotFound, gin.H{
@@ -142,7 +143,7 @@ func (mc *MovieController) CreateMovie(c *gin.Context) {
 		ReleaseDate:  releaseDate,
 	}
 
-	if err := models.CreateMovie(c.Request.Context(), mc.DB, &movie); err != nil {
+	if err := repository.CreateMovie(c.Request.Context(), mc.DB, &movie); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"error": "Failed to create movie",
 		})
@@ -188,7 +189,7 @@ func (mc *MovieController) UpdateMovie(c *gin.Context) {
 		ReleaseDate:  releaseDate,
 	}
 
-	updated, err := models.UpdateMovie(c.Request.Context(), mc.DB, &movie)
+	updated, err := repository.UpdateMovie(c.Request.Context(), mc.DB, &movie)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			c.JSON(http.StatusNotFound, gin.H{
@@ -210,7 +211,7 @@ func (mc *MovieController) UpdateMovie(c *gin.Context) {
 func (mc *MovieController) DeleteMovie(c *gin.Context) {
 	id := c.Param("id")
 
-	if err := models.DeleteMovie(c.Request.Context(), mc.DB, id); err != nil {
+	if err := repository.DeleteMovie(c.Request.Context(), mc.DB, id); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			c.JSON(http.StatusNotFound, gin.H{
 				"error": "Movie not found",
@@ -230,7 +231,7 @@ func (mc *MovieController) DeleteMovie(c *gin.Context) {
 
 func (mc *MovieController) GetMovieReviews(c *gin.Context) {
 	movieID := strings.TrimSpace(c.Param("id"))
-	reviews, err := models.GetMovieReviews(c.Request.Context(), mc.DB, movieID)
+	reviews, err := repository.GetMovieReviews(c.Request.Context(), mc.DB, movieID)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to fetch reviews"})
 		return
@@ -257,7 +258,7 @@ func (mc *MovieController) SubmitMovieReview(c *gin.Context) {
 	}
 
 	cleanReview := strings.TrimSpace(req.ReviewText)
-	avgUserRating, err := models.UpsertMovieReview(c.Request.Context(), mc.DB, userID, movieID, req.Rating, cleanReview)
+	avgUserRating, err := repository.UpsertMovieReview(c.Request.Context(), mc.DB, userID, movieID, req.Rating, cleanReview)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "Movie not found"})
@@ -279,7 +280,7 @@ func (mc *MovieController) SubmitMovieReview(c *gin.Context) {
 }
 func (mc *MovieController) SetFeaturedMovie(c *gin.Context) {
 	id := c.Param("id")
-	if err := models.SetFeaturedMovie(c.Request.Context(), mc.DB, id); err != nil {
+	if err := repository.SetFeaturedMovie(c.Request.Context(), mc.DB, id); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "Movie not found"})
 			return
