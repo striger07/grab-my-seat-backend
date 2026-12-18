@@ -44,6 +44,15 @@ func (bc *BookingController) publishSeatUpdate(ctx context.Context, showtimeID s
 	//Marshals seatUpdateEvent into JSON and publishes
 	//  it to the per-showtime Redis channel "showtime:" + showtimeID,
 	//  which ShowtimeController.StreamSeats forwards immediately to all connected browsers.
+	//In your database, there is a distinction between
+	// seats.id (the physical chair) and
+	// showtime_seats.id (that chair for a specific showtime).
+	//  Passing both keys in the JSON payload guarantees
+	// that regardless of whether the
+	// React frontend (SeatSelection.jsx) looks for
+	// data.showtime_seat_ids or data.seat_ids,
+	// it gets the list of IDs it needs to turn
+	// those seats grey (LOCKED), booked (BOOKED), or available (AVAILABLE).
 	payload, err := json.Marshal(seatUpdateEvent{
 		ShowtimeID:      showtimeID,
 		ShowtimeSeatIDs: seatIDs,
@@ -54,11 +63,13 @@ func (bc *BookingController) publishSeatUpdate(ctx context.Context, showtimeID s
 	if err != nil {
 		return
 	}
-
+	//Pushes the payload JSON bytes onto a Redis channel
+	// named after the showtim.
+	// Any browser currently connected to StreamSeats is subscribed to that exact channel.
 	_ = bc.RDB.Publish(ctx, "showtime:"+showtimeID, payload).Err()
 }
 
-// getAuthenticatedUserID (Lines 54–63): Extracts "userID"
+// getAuthenticatedUserID Extracts "userID"
 // injected into gin.Context by AuthRequired middleware
 //
 //	and verifies it is a non-empty string.
@@ -327,72 +338,7 @@ func (bc *BookingController) VerifyTicket(c *gin.Context) {
 		return
 	}
 
-	var ticket struct {
-		BookingID     string    `json:"booking_id"`
-		PaymentRef    string    `json:"payment_ref"`
-		PaymentMethod string    `json:"payment_method"`
-		Status        string    `json:"status"`
-		TotalAmount   float64   `json:"total_amount"`
-		MovieTitle    string    `json:"movie_title"`
-		PosterURL     string    `json:"poster_url"`
-		Language      string    `json:"language"`
-		Format        string    `json:"format"`
-		TheaterName   string    `json:"theater_name"`
-		CityName      string    `json:"city_name"`
-		ScreenName    string    `json:"screen_name"`
-		StartTime     time.Time `json:"start_time"`
-		Seats         string    `json:"seats"`
-	}
-
-	query := `
-		SELECT
-			b.id::text AS booking_id,
-			COALESCE(b.payment_ref, '') AS payment_ref,
-			COALESCE(b.payment_method, '') AS payment_method,
-			b.status,
-			b.total_amount,
-			m.title AS movie_title,
-			COALESCE(m.poster_url, '') AS poster_url,
-			COALESCE(st.language, '') AS language,
-			COALESCE(st.format, '') AS format,
-			t.name AS theater_name,
-			COALESCE(ci.name, '') AS city_name,
-			sc.name AS screen_name,
-			st.start_time,
-			COALESCE(
-				NULLIF(STRING_AGG(s.row_label || s.seat_number::text, ', ' ORDER BY s.row_label, s.seat_number), ''),
-				'Reserved'
-			) AS seats
-		FROM bookings b
-		JOIN showtimes st ON b.showtime_id = st.id
-		JOIN movies m ON st.movie_id = m.id
-		JOIN screens sc ON st.screen_id = sc.id
-		JOIN theaters t ON sc.theater_id = t.id
-		LEFT JOIN cities ci ON t.city_id = ci.id
-		LEFT JOIN showtime_seats ss ON ss.booking_id = b.id
-		LEFT JOIN seats s ON ss.seat_id = s.id
-		WHERE b.payment_ref = $1 OR b.id::text = $1
-		GROUP BY b.id, b.payment_ref, b.payment_method, b.status, b.total_amount,
-		         m.title, m.poster_url, st.language, st.format, t.name, ci.name, sc.name, st.start_time
-		LIMIT 1
-	`
-
-	err := bc.DB.QueryRow(c.Request.Context(), query, ref).Scan(
-		&ticket.BookingID,
-		&ticket.PaymentRef,
-		&ticket.PaymentMethod,
-		&ticket.Status,
-		&ticket.TotalAmount,
-		&ticket.MovieTitle,
-		&ticket.PosterURL,
-		&ticket.Language,
-		&ticket.Format,
-		&ticket.TheaterName,
-		&ticket.CityName,
-		&ticket.ScreenName,
-		&ticket.StartTime,
-		&ticket.Seats,
-	)
+	ticket, err := models.VerifyTicket(c.Request.Context(), bc.DB, ref)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "Ticket not found"})

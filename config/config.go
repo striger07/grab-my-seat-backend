@@ -19,6 +19,9 @@ type Config struct {
 	RedisAddr    string
 }
 
+// Load reads the environment variables
+// from the .env file and returns a Config struct with the values.
+// If the .env file is not found, it will read the environment variables directly.
 func Load() *Config {
 	if err := godotenv.Load(); err != nil {
 		log.Println("No .env file found, reading env variables direclty")

@@ -52,7 +52,6 @@ type SeatTierConfig struct {
 }
 
 // normalizeTheaterStatus guarantees only "ACTIVE" or "INACTIVE" ever gets written to the database,
-//
 //	defaulting any blank or unrecognized input to "ACTIVE".
 func normalizeTheaterStatus(raw string) string {
 	if strings.ToUpper(strings.TrimSpace(raw)) == "INACTIVE" {
@@ -112,9 +111,9 @@ func GetTheatersbyCity(c context.Context, db *pgxpool.Pool, cityID int, state,
 	// Joins theaters t with cities c (LEFT JOIN cities c ON t.city_id = c.id)
 	//  so admins can search theaters by
 	// city name or state even when cityID == 0 ("All Cities").
-	//Uses short-circuit optional filters
 	// ($1 = 0 OR t.city_id = $1, $2 = '' OR ...) to filter
 	//  by city ID, state, city search string, and theater name/address in one parameterized query.
+	//ILIKE: PostgreSQL's case-insensitive pattern matcher (unlike LIKE, which is case-sensitive).
 	countQuery := `
 	SELECT COUNT(*)
 	FROM theaters t
@@ -210,7 +209,7 @@ func DeleteTheater(c context.Context, db *pgxpool.Pool, id string) error {
 	return nil
 }
 func GetScreensbyTheater(c context.Context, db *pgxpool.Pool, theatreID string) ([]Screen, error) {
-	//: Instead of running an $N+1$ query loop
+	//Instead of running an N+1 query loop
 	//  in Go to fetch seat categories for every screen,
 	// PostgreSQL executes an inline ARRAY(...) subquery per screen
 	//Groups seats by UPPER(s.seat_type) and orders

@@ -158,7 +158,6 @@ func (ac *AuthController) GoogleLogin(c *gin.Context) {
 		return
 	}
 	//we can direcly send email but we are sending googleid
-	//so that any attacker cant enter using postman and sending email field
 
 	payload, err := idtoken.Validate(c.Request.Context(), req.IDToken, ac.Cfg.GoogleClient)
 	if err != nil {

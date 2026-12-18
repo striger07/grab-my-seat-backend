@@ -65,6 +65,22 @@ type pendingBookingCache struct {
 	LockedUntil     time.Time `json:"locked_until"`
 	CreatedAt       time.Time `json:"created_at"`
 }
+type VerifiedTicket struct {
+	BookingID     string    `json:"booking_id"`
+	PaymentRef    string    `json:"payment_ref"`
+	PaymentMethod string    `json:"payment_method"`
+	Status        string    `json:"status"`
+	TotalAmount   float64   `json:"total_amount"`
+	MovieTitle    string    `json:"movie_title"`
+	PosterURL     string    `json:"poster_url"`
+	Language      string    `json:"language"`
+	Format        string    `json:"format"`
+	TheaterName   string    `json:"theater_name"`
+	CityName      string    `json:"city_name"`
+	ScreenName    string    `json:"screen_name"`
+	StartTime     time.Time `json:"start_time"`
+	Seats         string    `json:"seats"`
+}
 
 // generateUUID() uses crypto/rand to generate a
 //
@@ -497,4 +513,63 @@ func ReleasePendingBooking(c context.Context, db *pgxpool.Pool, rdb *redis.Clien
 		return "", nil, err
 	}
 	return pending.ShowtimeID, releasedSeatIDs, nil
+}
+
+func VerifyTicket(c context.Context, db *pgxpool.Pool, ref string) (*VerifiedTicket, error) {
+	var ticket VerifiedTicket
+
+	query := `
+		SELECT
+			b.id::text AS booking_id,
+			COALESCE(b.payment_ref, '') AS payment_ref,
+			COALESCE(b.payment_method, '') AS payment_method,
+			b.status,
+			b.total_amount,
+			m.title AS movie_title,
+			COALESCE(m.poster_url, '') AS poster_url,
+			COALESCE(st.language, '') AS language,
+			COALESCE(st.format, '') AS format,
+			t.name AS theater_name,
+			COALESCE(ci.name, '') AS city_name,
+			sc.name AS screen_name,
+			st.start_time,
+			COALESCE(
+				NULLIF(STRING_AGG(s.row_label || s.seat_number::text, ', ' ORDER BY s.row_label, s.seat_number), ''),
+				'Reserved'
+			) AS seats
+		FROM bookings b
+		JOIN showtimes st ON b.showtime_id = st.id
+		JOIN movies m ON st.movie_id = m.id
+		JOIN screens sc ON st.screen_id = sc.id
+		JOIN theaters t ON sc.theater_id = t.id
+		LEFT JOIN cities ci ON t.city_id = ci.id
+		LEFT JOIN showtime_seats ss ON ss.booking_id = b.id
+		LEFT JOIN seats s ON ss.seat_id = s.id
+		WHERE b.payment_ref = $1 OR b.id::text = $1
+		GROUP BY b.id, b.payment_ref, b.payment_method, b.status, b.total_amount,
+		         m.title, m.poster_url, st.language, st.format, t.name, ci.name, sc.name, st.start_time
+		LIMIT 1
+	`
+
+	err := db.QueryRow(c, query, ref).Scan(
+		&ticket.BookingID,
+		&ticket.PaymentRef,
+		&ticket.PaymentMethod,
+		&ticket.Status,
+		&ticket.TotalAmount,
+		&ticket.MovieTitle,
+		&ticket.PosterURL,
+		&ticket.Language,
+		&ticket.Format,
+		&ticket.TheaterName,
+		&ticket.CityName,
+		&ticket.ScreenName,
+		&ticket.StartTime,
+		&ticket.Seats,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	return &ticket, nil
 }

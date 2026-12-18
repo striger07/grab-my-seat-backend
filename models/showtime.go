@@ -13,7 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
 )
-
+// IST timezone is used for all showtime calculations and display
 var istLocation = time.FixedZone("IST", 5*60*60+30*60)
 
 func toIST(t time.Time) time.Time {
@@ -63,17 +63,29 @@ type ShowtimeSeatView struct {
 	Price          float64 `json:"price"`
 	Status         string  `json:"status"`
 }
-
-// Looks up the seat's category (SeatType) inside tierPrices
-// (first via exact uppercase key lookup,
-// then via case-insensitive fallback strings.EqualFold)
-// and falls back to the showtime's base Price if no tier-specific price is configured.
+//resolveTierPrice figures out the exact ticket price 
+// for a single seat based on its category 
+// (BASIC, PRIME, RECLINER, etc.) while safely
+//  falling back to the showtime's base price if no matching tier price exists.
+//tierPrices is a map of seat category names (normalized to uppercase) to their respective prices.
+// seatType: the seat's category from the seats table
+// fallbackPrice: the showtime's base st.price (used if the tier isn't found).
 func resolveTierPrice(tierPrices map[string]float64, seatType string, fallbackPrice float64) float64 {
 	if len(tierPrices) > 0 {
 		upper := strings.ToUpper(strings.TrimSpace(seatType))
+		//Checks if the exact uppercase key (like "PRIME") 
+		// exists in tierPrices (ok == true) 
+		// and has a valid positive price (p > 0)
+		//  If so, it returns p immediately
 		if p, ok := tierPrices[upper]; ok && p > 0 {
 			return p
 		}
+		//Case-insensitive fallback loop: If the fast path 
+		// didn't match (for instance, if older data
+		//  in the database was saved as "Prime" or "recliner "
+		//  instead of "PRIME"), it loops through every key-value pair in tierPrices.
+		//Fallback case-insensitive scan (strings.EqualFold)
+		//  in case older keys in JSONB weren't uppercase
 		for k, v := range tierPrices {
 			if strings.EqualFold(strings.TrimSpace(k), upper) && v > 0 {
 				return v
@@ -272,7 +284,7 @@ func GetShowtimesbyMovie(c context.Context, db *pgxpool.Pool, movieID string,
 	cityID int, date string, includePast bool) ([]ShowtimeWithVenue, error) {
 	//Joins showtimes st → screens sc → theaters t
 	//so the frontend can display the showtime with theater and screen details
-	// sql query:- Filters out inactive or expired shows
+	// sql query: Filters out inactive or expired shows
 	//This query powers the Theatre & Showtime Selection page
 	// (TheatreSelection.jsx). When a user clicks "Book Tickets" on a movie,
 	// it gathers all upcoming, active screenings across theaters along with
