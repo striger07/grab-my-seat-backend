@@ -1,11 +1,9 @@
-package repository
+package venue
 
 import (
 	"context"
 	"fmt"
 	"strings"
-
-	"movie-booking-backend/internal/models"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -19,7 +17,7 @@ func normalizeTheaterStatus(raw string) string {
 	return "ACTIVE"
 }
 
-func GetCities(ctx context.Context, db *pgxpool.Pool) ([]models.City, error) {
+func GetCities(ctx context.Context, db *pgxpool.Pool) ([]City, error) {
 	rows, err := db.Query(ctx, `
 		SELECT id, name, state, icon_url, COALESCE(is_popular, FALSE)
 		FROM cities
@@ -30,9 +28,9 @@ func GetCities(ctx context.Context, db *pgxpool.Pool) ([]models.City, error) {
 	}
 	defer rows.Close()
 
-	cities := []models.City{}
+	cities := []City{}
 	for rows.Next() {
-		var city models.City
+		var city City
 		if err := rows.Scan(&city.ID, &city.Name, &city.State, &city.IconURL, &city.IsPopular); err != nil {
 			return nil, err
 		}
@@ -41,7 +39,7 @@ func GetCities(ctx context.Context, db *pgxpool.Pool) ([]models.City, error) {
 	return cities, rows.Err()
 }
 
-func CreateCity(ctx context.Context, db *pgxpool.Pool, city *models.City) error {
+func CreateCity(ctx context.Context, db *pgxpool.Pool, city *City) error {
 	var exists bool
 	checkQuery := `SELECT EXISTS(SELECT 1 FROM cities WHERE LOWER(TRIM(name)) = LOWER(TRIM($1)))`
 	if err := db.QueryRow(ctx, checkQuery, city.Name).Scan(&exists); err != nil {
@@ -59,8 +57,8 @@ func CreateCity(ctx context.Context, db *pgxpool.Pool, city *models.City) error 
 	return db.QueryRow(ctx, query, city.Name, city.State, city.IconURL, city.IsPopular).Scan(&city.ID)
 }
 
-func UpdateCityPopular(ctx context.Context, db *pgxpool.Pool, id int, isPopular bool) (models.City, error) {
-	var city models.City
+func UpdateCityPopular(ctx context.Context, db *pgxpool.Pool, id int, isPopular bool) (City, error) {
+	var city City
 	query := `
 		UPDATE cities
 		SET is_popular = $1
@@ -71,7 +69,7 @@ func UpdateCityPopular(ctx context.Context, db *pgxpool.Pool, id int, isPopular 
 	return city, err
 }
 
-func GetTheatersbyCity(ctx context.Context, db *pgxpool.Pool, cityID int, state, citySearch, theaterSearch, sortBy string, limit, offset int) ([]models.Theater, int, error) {
+func GetTheatersbyCity(ctx context.Context, db *pgxpool.Pool, cityID int, state, citySearch, theaterSearch, sortBy string, limit, offset int) ([]Theater, int, error) {
 	var total int
 	countQuery := `
 		SELECT COUNT(*)
@@ -108,9 +106,9 @@ func GetTheatersbyCity(ctx context.Context, db *pgxpool.Pool, cityID int, state,
 	}
 	defer rows.Close()
 
-	theaters := []models.Theater{}
+	theaters := []Theater{}
 	for rows.Next() {
-		var t models.Theater
+		var t Theater
 		if err := rows.Scan(&t.ID, &t.CityID, &t.Name, &t.Address, &t.LogoURL, &t.Status, &t.CreatedAt); err != nil {
 			return nil, 0, err
 		}
@@ -119,7 +117,7 @@ func GetTheatersbyCity(ctx context.Context, db *pgxpool.Pool, cityID int, state,
 	return theaters, total, rows.Err()
 }
 
-func CreateTheater(ctx context.Context, db *pgxpool.Pool, t *models.Theater) error {
+func CreateTheater(ctx context.Context, db *pgxpool.Pool, t *Theater) error {
 	var exists bool
 	checkQuery := `SELECT EXISTS(SELECT 1 FROM theaters WHERE city_id = $1 AND LOWER(TRIM(address)) = LOWER(TRIM($2)))`
 	if err := db.QueryRow(ctx, checkQuery, t.CityID, t.Address).Scan(&exists); err != nil {
@@ -138,7 +136,7 @@ func CreateTheater(ctx context.Context, db *pgxpool.Pool, t *models.Theater) err
 	return db.QueryRow(ctx, query, t.CityID, t.Name, t.Address, t.LogoURL, t.Status).Scan(&t.ID, &t.Status, &t.CreatedAt)
 }
 
-func UpdateTheater(ctx context.Context, db *pgxpool.Pool, t *models.Theater) error {
+func UpdateTheater(ctx context.Context, db *pgxpool.Pool, t *Theater) error {
 	var exists bool
 	checkQuery := `SELECT EXISTS(SELECT 1 FROM theaters WHERE city_id = $1 AND LOWER(TRIM(address)) = LOWER(TRIM($2)) AND id <> $3)`
 	if err := db.QueryRow(ctx, checkQuery, t.CityID, t.Address, t.ID).Scan(&exists); err != nil {
@@ -169,7 +167,7 @@ func DeleteTheater(ctx context.Context, db *pgxpool.Pool, id string) error {
 	return nil
 }
 
-func GetScreensbyTheater(ctx context.Context, db *pgxpool.Pool, theatreID string) ([]models.Screen, error) {
+func GetScreensbyTheater(ctx context.Context, db *pgxpool.Pool, theatreID string) ([]Screen, error) {
 	query := `
 		SELECT sc.id, sc.theater_id, sc.name, sc.total_seats,
 		       COALESCE(ARRAY(
@@ -189,9 +187,9 @@ func GetScreensbyTheater(ctx context.Context, db *pgxpool.Pool, theatreID string
 	}
 	defer rows.Close()
 
-	screens := []models.Screen{}
+	screens := []Screen{}
 	for rows.Next() {
-		var s models.Screen
+		var s Screen
 		if err := rows.Scan(&s.ID, &s.TheaterID, &s.Name, &s.TotalSeats, &s.SeatTiers); err != nil {
 			return nil, err
 		}
@@ -200,7 +198,7 @@ func GetScreensbyTheater(ctx context.Context, db *pgxpool.Pool, theatreID string
 	return screens, rows.Err()
 }
 
-func CreateScreenWithSeats(ctx context.Context, db *pgxpool.Pool, screen *models.Screen, rowsCount, seatsPerRow int, tiers []models.SeatTierConfig) error {
+func CreateScreenWithSeats(ctx context.Context, db *pgxpool.Pool, screen *Screen, rowsCount, seatsPerRow int, tiers []SeatTierConfig) error {
 	if len(tiers) == 0 {
 		if rowsCount < 1 || rowsCount > 26 {
 			return fmt.Errorf("rows must be between 1 and 26")
@@ -215,7 +213,7 @@ func CreateScreenWithSeats(ctx context.Context, db *pgxpool.Pool, screen *models
 			} else if r >= rowsCount/2 {
 				seatType = "PRIME"
 			}
-			tiers = append(tiers, models.SeatTierConfig{
+			tiers = append(tiers, SeatTierConfig{
 				Label:       seatType,
 				RowsCount:   1,
 				SeatsPerRow: seatsPerRow,

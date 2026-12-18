@@ -1,15 +1,13 @@
-package repository
+package movie
 
 import (
 	"context"
-
-	"movie-booking-backend/internal/models"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-func GetMovieReviews(ctx context.Context, db *pgxpool.Pool, movieID string) ([]models.MovieReview, error) {
+func GetMovieReviews(ctx context.Context, db *pgxpool.Pool, movieID string) ([]MovieReview, error) {
 	query := `
 		SELECT mr.id, mr.user_id, u.full_name, mr.movie_id, mr.rating,
 		       mr.review_text, mr.updated_at
@@ -24,9 +22,9 @@ func GetMovieReviews(ctx context.Context, db *pgxpool.Pool, movieID string) ([]m
 	}
 	defer rows.Close()
 
-	reviews := []models.MovieReview{}
+	reviews := []MovieReview{}
 	for rows.Next() {
-		var r models.MovieReview
+		var r MovieReview
 		if err := rows.Scan(&r.ID, &r.UserID, &r.UserName, &r.MovieID, &r.Rating, &r.ReviewText, &r.CreatedAt); err != nil {
 			return nil, err
 		}
@@ -74,7 +72,7 @@ func UpsertMovieReview(ctx context.Context, db *pgxpool.Pool, userID, movieID st
 	return avgUserRating, nil
 }
 
-func GetMovies(ctx context.Context, db *pgxpool.Pool, sectionTag, language, genre, search, sortBy string, limit, offset int) ([]models.Movie, int, error) {
+func GetMovies(ctx context.Context, db *pgxpool.Pool, sectionTag, language, genre, search, sortBy string, limit, offset int) ([]Movie, int, error) {
 	var total int
 	countQuery := `
 		SELECT COUNT(*)
@@ -125,9 +123,9 @@ func GetMovies(ctx context.Context, db *pgxpool.Pool, sectionTag, language, genr
 	}
 	defer rows.Close()
 
-	movies := []models.Movie{}
+	movies := []Movie{}
 	for rows.Next() {
-		var m models.Movie
+		var m Movie
 		err := rows.Scan(
 			&m.ID, &m.Title, &m.Description, &m.Certificates, &m.PosterURL, &m.Rating,
 			&m.UserRatings, &m.DurationMins, &m.Genres, &m.Languages, &m.Formats,
@@ -144,14 +142,14 @@ func GetMovies(ctx context.Context, db *pgxpool.Pool, sectionTag, language, genr
 	return movies, total, nil
 }
 
-func GetMoviesbyID(ctx context.Context, db *pgxpool.Pool, id string) (*models.Movie, error) {
+func GetMoviesbyID(ctx context.Context, db *pgxpool.Pool, id string) (*Movie, error) {
 	query := `
 		SELECT id, title, description, certificate, poster_url, rating, user_ratings, duration_mins,
 		       genres, languages, formats, section_tag, COALESCE(is_featured, FALSE), release_date, created_at
 		FROM movies
 		WHERE id = $1
 	`
-	var m models.Movie
+	var m Movie
 	err := db.QueryRow(ctx, query, id).Scan(
 		&m.ID, &m.Title, &m.Description, &m.Certificates, &m.PosterURL, &m.Rating,
 		&m.UserRatings, &m.DurationMins, &m.Genres, &m.Languages, &m.Formats,
@@ -163,7 +161,7 @@ func GetMoviesbyID(ctx context.Context, db *pgxpool.Pool, id string) (*models.Mo
 	return &m, nil
 }
 
-func CreateMovie(ctx context.Context, db *pgxpool.Pool, m *models.Movie) error {
+func CreateMovie(ctx context.Context, db *pgxpool.Pool, m *Movie) error {
 	if m.Genres == nil {
 		m.Genres = []string{}
 	}
@@ -188,7 +186,7 @@ func CreateMovie(ctx context.Context, db *pgxpool.Pool, m *models.Movie) error {
 	).Scan(&m.ID, &m.UserRatings, &m.IsFeatured, &m.CreatedAt)
 }
 
-func UpdateMovie(ctx context.Context, db *pgxpool.Pool, m *models.Movie) (*models.Movie, error) {
+func UpdateMovie(ctx context.Context, db *pgxpool.Pool, m *Movie) (*Movie, error) {
 	if m.Genres == nil {
 		m.Genres = []string{}
 	}
@@ -208,7 +206,7 @@ func UpdateMovie(ctx context.Context, db *pgxpool.Pool, m *models.Movie) (*model
 		RETURNING id, title, description, certificate, poster_url, rating, user_ratings,
 		          duration_mins, genres, languages, formats, section_tag, COALESCE(is_featured, FALSE), release_date, created_at
 	`
-	var updated models.Movie
+	var updated Movie
 	err := db.QueryRow(ctx, query,
 		m.Title, m.Description, m.Certificates, m.PosterURL, m.Rating,
 		m.DurationMins, m.Genres, m.Languages, m.Formats, m.SectionTag, m.ReleaseDate, m.ID,

@@ -1,12 +1,10 @@
-package repository
+package booking
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
 	"time"
-
-	"movie-booking-backend/internal/models"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -39,7 +37,7 @@ func GetShowtimePricing(ctx context.Context, db *pgxpool.Pool, showtimeID string
 	return ticketPrice, tierPrices, nil
 }
 
-func GetShowtimeSeatsForBooking(ctx context.Context, db *pgxpool.Pool, showtimeID string, seatIDs []string) ([]models.SeatCheckRow, error) {
+func GetShowtimeSeatsForBooking(ctx context.Context, db *pgxpool.Pool, showtimeID string, seatIDs []string) ([]SeatCheckRow, error) {
 	rows, err := db.Query(ctx, `
 		SELECT ss.id, ss.status, s.seat_type
 		FROM showtime_seats ss
@@ -51,9 +49,9 @@ func GetShowtimeSeatsForBooking(ctx context.Context, db *pgxpool.Pool, showtimeI
 	}
 	defer rows.Close()
 
-	var result []models.SeatCheckRow
+	var result []SeatCheckRow
 	for rows.Next() {
-		var r models.SeatCheckRow
+		var r SeatCheckRow
 		if err := rows.Scan(&r.ID, &r.Status, &r.SeatType); err != nil {
 			return nil, err
 		}
@@ -77,7 +75,7 @@ func DeleteRedisKeys(ctx context.Context, rdb *redis.Client, keys ...string) err
 	return rdb.Del(ctx, keys...).Err()
 }
 
-func SavePendingBooking(ctx context.Context, rdb *redis.Client, key string, data models.PendingBookingCache, ttl time.Duration) error {
+func SavePendingBooking(ctx context.Context, rdb *redis.Client, key string, data PendingBookingCache, ttl time.Duration) error {
 	payloadBytes, err := json.Marshal(data)
 	if err != nil {
 		return err
@@ -85,7 +83,7 @@ func SavePendingBooking(ctx context.Context, rdb *redis.Client, key string, data
 	return rdb.Set(ctx, key, payloadBytes, ttl).Err()
 }
 
-func GetPendingBooking(ctx context.Context, rdb *redis.Client, key string) (*models.PendingBookingCache, error) {
+func GetPendingBooking(ctx context.Context, rdb *redis.Client, key string) (*PendingBookingCache, error) {
 	rawPending, err := rdb.Get(ctx, key).Result()
 	if err != nil {
 		if errors.Is(err, redis.Nil) {
@@ -93,14 +91,14 @@ func GetPendingBooking(ctx context.Context, rdb *redis.Client, key string) (*mod
 		}
 		return nil, err
 	}
-	var pending models.PendingBookingCache
+	var pending PendingBookingCache
 	if err := json.Unmarshal([]byte(rawPending), &pending); err != nil {
 		return nil, ErrBookingInvalid
 	}
 	return &pending, nil
 }
 
-func InsertConfirmedBookingTx(ctx context.Context, db *pgxpool.Pool, booking *models.Booking, seatIDs []string, paymentMethod, paymentRef string) error {
+func InsertConfirmedBookingTx(ctx context.Context, db *pgxpool.Pool, booking *Booking, seatIDs []string, paymentMethod, paymentRef string) error {
 	tx, err := db.Begin(ctx)
 	if err != nil {
 		return err
@@ -132,7 +130,7 @@ func InsertConfirmedBookingTx(ctx context.Context, db *pgxpool.Pool, booking *mo
 	return tx.Commit(ctx)
 }
 
-func GetUserBookings(ctx context.Context, db *pgxpool.Pool, userID string) ([]models.UserBookingView, error) {
+func GetUserBookings(ctx context.Context, db *pgxpool.Pool, userID string) ([]UserBookingView, error) {
 	rows, err := db.Query(ctx, `
 		SELECT
 			b.id AS booking_id,
@@ -167,9 +165,9 @@ func GetUserBookings(ctx context.Context, db *pgxpool.Pool, userID string) ([]mo
 	}
 	defer rows.Close()
 
-	bookings := []models.UserBookingView{}
+	bookings := []UserBookingView{}
 	for rows.Next() {
-		var item models.UserBookingView
+		var item UserBookingView
 		if err := rows.Scan(
 			&item.BookingID, &item.Status, &item.TotalAmount,
 			&item.PaymentMethod, &item.PaymentRef, &item.BookedAt,
@@ -239,8 +237,8 @@ func CancelBookingTx(ctx context.Context, db *pgxpool.Pool, bookingID, userID st
 	return showtimeID, releasedSeatIDs, nil
 }
 
-func VerifyTicket(ctx context.Context, db *pgxpool.Pool, ref string) (*models.VerifiedTicket, error) {
-	var ticket models.VerifiedTicket
+func VerifyTicket(ctx context.Context, db *pgxpool.Pool, ref string) (*VerifiedTicket, error) {
+	var ticket VerifiedTicket
 	err := db.QueryRow(ctx, `
 		SELECT
 			b.id::text AS booking_id,

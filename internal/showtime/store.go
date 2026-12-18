@@ -1,4 +1,4 @@
-package repository
+package showtime
 
 import (
 	"context"
@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"strings"
 	"time"
-
-	"movie-booking-backend/internal/models"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -41,7 +39,7 @@ func resolveTierPrice(tierPrices map[string]float64, seatType string, fallbackPr
 	return fallbackPrice
 }
 
-func CreateShowtime(ctx context.Context, db *pgxpool.Pool, st *models.ShowTime) error {
+func CreateShowtime(ctx context.Context, db *pgxpool.Pool, st *ShowTime) error {
 	tx, err := db.Begin(ctx)
 	if err != nil {
 		return err
@@ -110,7 +108,7 @@ func CreateShowtime(ctx context.Context, db *pgxpool.Pool, st *models.ShowTime) 
 	return tx.Commit(ctx)
 }
 
-func UpdateShowtime(ctx context.Context, db *pgxpool.Pool, st *models.ShowTime) error {
+func UpdateShowtime(ctx context.Context, db *pgxpool.Pool, st *ShowTime) error {
 	tx, err := db.Begin(ctx)
 	if err != nil {
 		return err
@@ -206,7 +204,7 @@ func UpdateShowtime(ctx context.Context, db *pgxpool.Pool, st *models.ShowTime) 
 	return tx.Commit(ctx)
 }
 
-func GetShowtimesbyMovie(ctx context.Context, db *pgxpool.Pool, movieID string, cityID int, date string, includePast bool) ([]models.ShowtimeWithVenue, error) {
+func GetShowtimesbyMovie(ctx context.Context, db *pgxpool.Pool, movieID string, cityID int, date string, includePast bool) ([]ShowtimeWithVenue, error) {
 	query := `
 		SELECT
 			st.id, st.movie_id, st.screen_id, sc.name AS screen_name,
@@ -230,9 +228,9 @@ func GetShowtimesbyMovie(ctx context.Context, db *pgxpool.Pool, movieID string, 
 	}
 	defer rows.Close()
 
-	list := []models.ShowtimeWithVenue{}
+	list := []ShowtimeWithVenue{}
 	for rows.Next() {
-		var item models.ShowtimeWithVenue
+		var item ShowtimeWithVenue
 		var tierBytes []byte
 		err := rows.Scan(
 			&item.ID, &item.MovieID, &item.ScreenID,
@@ -254,7 +252,7 @@ func GetShowtimesbyMovie(ctx context.Context, db *pgxpool.Pool, movieID string, 
 	return list, rows.Err()
 }
 
-func GetShowtimeByID(ctx context.Context, db *pgxpool.Pool, showtimeID string) (*models.ShowtimeWithVenue, error) {
+func GetShowtimeByID(ctx context.Context, db *pgxpool.Pool, showtimeID string) (*ShowtimeWithVenue, error) {
 	query := `
 		SELECT
 			st.id, st.movie_id, m.title AS movie_title, st.screen_id, sc.name AS screen_name,
@@ -267,7 +265,7 @@ func GetShowtimeByID(ctx context.Context, db *pgxpool.Pool, showtimeID string) (
 		JOIN theaters t ON sc.theater_id = t.id
 		WHERE st.id = $1
 	`
-	var item models.ShowtimeWithVenue
+	var item ShowtimeWithVenue
 	var tierBytes []byte
 	err := db.QueryRow(ctx, query, showtimeID).Scan(
 		&item.ID, &item.MovieID, &item.MovieTitle, &item.ScreenID,
@@ -287,7 +285,7 @@ func GetShowtimeByID(ctx context.Context, db *pgxpool.Pool, showtimeID string) (
 	return &item, nil
 }
 
-func GetShowtimeSeats(ctx context.Context, db *pgxpool.Pool, rdb *redis.Client, showtimeID string) ([]models.ShowtimeSeatView, error) {
+func GetShowtimeSeats(ctx context.Context, db *pgxpool.Pool, rdb *redis.Client, showtimeID string) ([]ShowtimeSeatView, error) {
 	query := `
 		SELECT
 			ss.id AS showtime_seat_id, s.id AS seat_id, s.row_label,
@@ -305,9 +303,9 @@ func GetShowtimeSeats(ctx context.Context, db *pgxpool.Pool, rdb *redis.Client, 
 	}
 	defer rows.Close()
 
-	seats := []models.ShowtimeSeatView{}
+	seats := []ShowtimeSeatView{}
 	for rows.Next() {
-		var sv models.ShowtimeSeatView
+		var sv ShowtimeSeatView
 		var basePrice float64
 		var tierBytes []byte
 		if err := rows.Scan(

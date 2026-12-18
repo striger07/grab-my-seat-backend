@@ -1,11 +1,9 @@
-package handlers
+package user
 
 import (
 	"errors"
 	"net/http"
 	"strings"
-
-	"movie-booking-backend/internal/repository"
 	"movie-booking-backend/pkg/config"
 	"movie-booking-backend/pkg/security"
 
@@ -57,7 +55,7 @@ func (ac *AuthHandler) Register(c *gin.Context) {
 		return
 	}
 	//inserting and catching duplicate emails
-	user, err := repository.CreateEmailUser(c.Request.Context(), ac.DB, strings.TrimSpace(req.FullName), email, hashedPassword)
+	user, err := CreateEmailUser(c.Request.Context(), ac.DB, strings.TrimSpace(req.FullName), email, hashedPassword)
 	if err != nil {
 
 		var pgErr *pgconn.PgError
@@ -98,7 +96,7 @@ func (ac *AuthHandler) Login(c *gin.Context) {
 	}
 
 	email := strings.ToLower(strings.TrimSpace(req.Email))
-	user, err := repository.FindUserByEmail(c.Request.Context(), ac.DB, email) //passing mail
+	user, err := FindUserByEmail(c.Request.Context(), ac.DB, email) //passing mail
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) { // if no rows matches with that email then we will return that error
 			//here we have write invalid email or password instead of mail not found
@@ -165,7 +163,7 @@ func (ac *AuthHandler) GoogleLogin(c *gin.Context) {
 		return
 	}
 
-	user, err := repository.UpsertGoogleUser(
+	user, err := UpsertGoogleUser(
 		c.Request.Context(),
 		ac.DB,
 		fullName,
@@ -193,7 +191,7 @@ func (ac *AuthHandler) GoogleLogin(c *gin.Context) {
 // getting users profile
 func (ac *AuthHandler) GetMe(c *gin.Context) {
 	userID := c.GetString("userID")
-	user, err := repository.FindUserByID(c.Request.Context(), ac.DB, userID)
+	user, err := FindUserByID(c.Request.Context(), ac.DB, userID)
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "User not found"})
 		return
@@ -213,7 +211,7 @@ func (ac *AuthHandler) UpdateMe(c *gin.Context) {
 		return
 	}
 
-	user, err := repository.UpdateUserProfile(c.Request.Context(), ac.DB, userID, strings.TrimSpace(req.FullName), strings.TrimSpace(req.AvatarURL))
+	user, err := UpdateUserProfile(c.Request.Context(), ac.DB, userID, strings.TrimSpace(req.FullName), strings.TrimSpace(req.AvatarURL))
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update profile"})
 		return

@@ -1,4 +1,4 @@
-package handlers
+package booking
 
 import (
 	"context"
@@ -9,9 +9,6 @@ import (
 	"net/http"
 	"strings"
 	"time"
-
-	"movie-booking-backend/internal/models"
-	"movie-booking-backend/internal/repository"
 
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5"
@@ -100,7 +97,7 @@ func (bc *BookingHandler) LockSeats(c *gin.Context) {
 	showtimeID := strings.TrimSpace(req.ShowtimeID)
 
 	// 1. Fetch showtime pricing from DB
-	ticketPrice, tierPrices, err := repository.GetShowtimePricing(ctx, bc.DB, showtimeID)
+	ticketPrice, tierPrices, err := GetShowtimePricing(ctx, bc.DB, showtimeID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "Showtime not found or inactive"})
@@ -116,7 +113,7 @@ func (bc *BookingHandler) LockSeats(c *gin.Context) {
 	}
 
 	// 2. Fetch requested seats and verify availability & calculate total amount
-	seats, err := repository.GetShowtimeSeatsForBooking(ctx, bc.DB, showtimeID, cleanSeatIDs)
+	seats, err := GetShowtimeSeatsForBooking(ctx, bc.DB, showtimeID, cleanSeatIDs)
 	if err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "22P02" {
@@ -135,7 +132,7 @@ func (bc *BookingHandler) LockSeats(c *gin.Context) {
 	var totalAmount float64
 	for _, s := range seats {
 		if s.Status != "AVAILABLE" {
-			c.JSON(http.StatusConflict, gin.H{"error": repository.ErrSeatsUnavailable.Error()})
+			c.JSON(http.StatusConflict, gin.H{"error": ErrSeatsUnavailable.Error()})
 			return
 		}
 		totalAmount += resolveTierPrice(tierPrices, s.SeatType, ticketPrice)
@@ -147,15 +144,15 @@ func (bc *BookingHandler) LockSeats(c *gin.Context) {
 
 	for _, seatID := range cleanSeatIDs {
 		lockKey := fmt.Sprintf("seat_lock:%s:%s", showtimeID, seatID)
-		acquired, err := repository.SetSeatLock(ctx, bc.RDB, lockKey, userID, lockTTL)
+		acquired, err := SetSeatLock(ctx, bc.RDB, lockKey, userID, lockTTL)
 		if err != nil {
-			_ = repository.DeleteRedisKeys(ctx, bc.RDB, acquiredKeys...)
+			_ = DeleteRedisKeys(ctx, bc.RDB, acquiredKeys...)
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to lock seats"})
 			return
 		}
 		if !acquired {
-			_ = repository.DeleteRedisKeys(ctx, bc.RDB, acquiredKeys...)
-			c.JSON(http.StatusConflict, gin.H{"error": repository.ErrSeatsUnavailable.Error()})
+			_ = DeleteRedisKeys(ctx, bc.RDB, acquiredKeys...)
+			c.JSON(http.StatusConflict, gin.H{"error": ErrSeatsUnavailable.Error()})
 			return
 		}
 		acquiredKeys = append(acquiredKeys, lockKey)
@@ -164,7 +161,7 @@ func (bc *BookingHandler) LockSeats(c *gin.Context) {
 	// 4. Create the PENDING booking session in Redis (zero DB writes until payment succeeds)
 	now := time.Now()
 	lockedUntil := now.Add(lockTTL)
-	booking := &models.Booking{
+	booking := &Booking{
 		ID:              generateUUID(),
 		UserID:          userID,
 		ShowtimeID:      showtimeID,
@@ -175,7 +172,7 @@ func (bc *BookingHandler) LockSeats(c *gin.Context) {
 		CreatedAt:       now,
 	}
 
-	cacheData := models.PendingBookingCache{
+	cacheData := PendingBookingCache{
 		ID:              booking.ID,
 		UserID:          userID,
 		ShowtimeID:      showtimeID,
@@ -186,8 +183,8 @@ func (bc *BookingHandler) LockSeats(c *gin.Context) {
 	}
 
 	pendingKey := fmt.Sprintf("pending_booking:%s", booking.ID)
-	if err := repository.SavePendingBooking(ctx, bc.RDB, pendingKey, cacheData, lockTTL); err != nil {
-		_ = repository.DeleteRedisKeys(ctx, bc.RDB, acquiredKeys...)
+	if err := SavePendingBooking(ctx, bc.RDB, pendingKey, cacheData, lockTTL); err != nil {
+		_ = DeleteRedisKeys(ctx, bc.RDB, acquiredKeys...)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to lock seats"})
 		return
 	}
@@ -221,13 +218,13 @@ func (bc *BookingHandler) ConfirmBooking(c *gin.Context) {
 
 	// 1. Fetch pending booking from Redis
 	pendingKey := fmt.Sprintf("pending_booking:%s", bookingID)
-	pending, err := repository.GetPendingBooking(ctx, bc.RDB, pendingKey)
+	pending, err := GetPendingBooking(ctx, bc.RDB, pendingKey)
 	if err != nil {
-		if errors.Is(err, repository.ErrBookingInvalid) {
+		if errors.Is(err, ErrBookingInvalid) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}
-		if errors.Is(err, repository.ErrLockExpired) {
+		if errors.Is(err, ErrLockExpired) {
 			c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
 			return
 		}
@@ -236,7 +233,7 @@ func (bc *BookingHandler) ConfirmBooking(c *gin.Context) {
 	}
 
 	if pending.UserID != userID {
-		c.JSON(http.StatusBadRequest, gin.H{"error": repository.ErrBookingInvalid.Error()})
+		c.JSON(http.StatusBadRequest, gin.H{"error": ErrBookingInvalid.Error()})
 		return
 	}
 
@@ -244,15 +241,15 @@ func (bc *BookingHandler) ConfirmBooking(c *gin.Context) {
 	lockKeys := make([]string, len(pending.ShowtimeSeatIDs))
 	for i, seatID := range pending.ShowtimeSeatIDs {
 		lockKeys[i] = fmt.Sprintf("seat_lock:%s:%s", pending.ShowtimeID, seatID)
-		ownerID, err := repository.GetSeatLockOwner(ctx, bc.RDB, lockKeys[i])
+		ownerID, err := GetSeatLockOwner(ctx, bc.RDB, lockKeys[i])
 		if err != nil || ownerID != userID {
-			c.JSON(http.StatusConflict, gin.H{"error": repository.ErrLockExpired.Error()})
+			c.JSON(http.StatusConflict, gin.H{"error": ErrLockExpired.Error()})
 			return
 		}
 	}
 
 	// 3. Persist booking and mark seats BOOKED in PostgreSQL transaction
-	booking := &models.Booking{
+	booking := &Booking{
 		ID:              pending.ID,
 		UserID:          pending.UserID,
 		ShowtimeID:      pending.ShowtimeID,
@@ -264,8 +261,8 @@ func (bc *BookingHandler) ConfirmBooking(c *gin.Context) {
 		CreatedAt:       pending.CreatedAt,
 	}
 
-	if err := repository.InsertConfirmedBookingTx(ctx, bc.DB, booking, pending.ShowtimeSeatIDs, paymentMethod, paymentRef); err != nil {
-		if errors.Is(err, repository.ErrSeatsUnavailable) {
+	if err := InsertConfirmedBookingTx(ctx, bc.DB, booking, pending.ShowtimeSeatIDs, paymentMethod, paymentRef); err != nil {
+		if errors.Is(err, ErrSeatsUnavailable) {
 			c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
 			return
 		}
@@ -280,7 +277,7 @@ func (bc *BookingHandler) ConfirmBooking(c *gin.Context) {
 
 	// 4. Clean up Redis keys
 	keysToDelete := append(lockKeys, pendingKey)
-	_ = repository.DeleteRedisKeys(ctx, bc.RDB, keysToDelete...)
+	_ = DeleteRedisKeys(ctx, bc.RDB, keysToDelete...)
 
 	// Broadcast BOOKED status over SSE
 	bc.publishSeatUpdate(ctx, booking.ShowtimeID, booking.ShowtimeSeatIDs, "BOOKED", nil)
@@ -295,7 +292,7 @@ func (bc *BookingHandler) GetMyBookings(c *gin.Context) {
 		return
 	}
 
-	bookings, err := repository.GetUserBookings(c.Request.Context(), bc.DB, userID)
+	bookings, err := GetUserBookings(c.Request.Context(), bc.DB, userID)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to fetch bookings"})
 		return
@@ -313,7 +310,7 @@ func (bc *BookingHandler) CancelBooking(c *gin.Context) {
 		return
 	}
 
-	showtimeID, releasedSeatIDs, err := repository.CancelBookingTx(c.Request.Context(), bc.DB, bookingID, userID)
+	showtimeID, releasedSeatIDs, err := CancelBookingTx(c.Request.Context(), bc.DB, bookingID, userID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "Booking not found or already cancelled"})
@@ -344,9 +341,9 @@ func (bc *BookingHandler) ReleaseBooking(c *gin.Context) {
 
 	ctx := c.Request.Context()
 	pendingKey := fmt.Sprintf("pending_booking:%s", bookingID)
-	pending, err := repository.GetPendingBooking(ctx, bc.RDB, pendingKey)
+	pending, err := GetPendingBooking(ctx, bc.RDB, pendingKey)
 	if err != nil {
-		if errors.Is(err, repository.ErrLockExpired) {
+		if errors.Is(err, ErrLockExpired) {
 			c.JSON(http.StatusOK, gin.H{"message": "Seats already released"})
 			return
 		}
@@ -355,7 +352,7 @@ func (bc *BookingHandler) ReleaseBooking(c *gin.Context) {
 	}
 
 	if pending.UserID != userID {
-		c.JSON(http.StatusForbidden, gin.H{"error": repository.ErrBookingInvalid.Error()})
+		c.JSON(http.StatusForbidden, gin.H{"error": ErrBookingInvalid.Error()})
 		return
 	}
 
@@ -363,7 +360,7 @@ func (bc *BookingHandler) ReleaseBooking(c *gin.Context) {
 	releasedSeatIDs := make([]string, 0, len(pending.ShowtimeSeatIDs))
 	for _, seatID := range pending.ShowtimeSeatIDs {
 		lockKey := fmt.Sprintf("seat_lock:%s:%s", pending.ShowtimeID, seatID)
-		ownerID, err := repository.GetSeatLockOwner(ctx, bc.RDB, lockKey)
+		ownerID, err := GetSeatLockOwner(ctx, bc.RDB, lockKey)
 		if err == nil && ownerID == userID {
 			keysToDelete = append(keysToDelete, lockKey)
 			releasedSeatIDs = append(releasedSeatIDs, seatID)
@@ -371,7 +368,7 @@ func (bc *BookingHandler) ReleaseBooking(c *gin.Context) {
 	}
 	keysToDelete = append(keysToDelete, pendingKey)
 
-	if err := repository.DeleteRedisKeys(ctx, bc.RDB, keysToDelete...); err != nil {
+	if err := DeleteRedisKeys(ctx, bc.RDB, keysToDelete...); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to release seats"})
 		return
 	}
@@ -388,7 +385,7 @@ func (bc *BookingHandler) VerifyTicket(c *gin.Context) {
 		return
 	}
 
-	ticket, err := repository.VerifyTicket(c.Request.Context(), bc.DB, ref)
+	ticket, err := VerifyTicket(c.Request.Context(), bc.DB, ref)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "Ticket not found"})

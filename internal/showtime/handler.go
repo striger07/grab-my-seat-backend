@@ -1,10 +1,8 @@
-package handlers
+package showtime
 
 import (
 	"errors"
 	"io"
-	"movie-booking-backend/internal/models"
-	"movie-booking-backend/internal/repository"
 	"net/http"
 	"strconv"
 	"strings"
@@ -64,7 +62,7 @@ func (sc *ShowtimeHandler) CreateShowtime(c *gin.Context) {
 		})
 		return
 	}
-	showtime := models.ShowTime{
+	showtime := ShowTime{
 		MovieID:    strings.TrimSpace(req.MovieID),
 		ScreenID:   strings.TrimSpace(req.ScreenID),
 		StartTime:  parsedTime,
@@ -73,7 +71,7 @@ func (sc *ShowtimeHandler) CreateShowtime(c *gin.Context) {
 		Price:      req.Price,
 		TierPrices: req.TierPrices,
 	}
-	if err := repository.CreateShowtime(c.Request.Context(), sc.DB, &showtime); err != nil {
+	if err := CreateShowtime(c.Request.Context(), sc.DB, &showtime); err != nil {
 		var pgErr *pgconn.PgError
 		//pgErr.Code == "23503" (foreign_key_violation):
 		// movie_id or screen_id does not exist → 400 Bad Request.
@@ -145,7 +143,7 @@ func (sc *ShowtimeHandler) UpdateShowtime(c *gin.Context) {
 	ist := time.FixedZone("IST", 5*60*60+30*60)
 	parsedTime = parsedTime.In(ist)
 
-	showtime := models.ShowTime{
+	showtime := ShowTime{
 		ID:         showtimeID,
 		MovieID:    strings.TrimSpace(req.MovieID),
 		ScreenID:   strings.TrimSpace(req.ScreenID),
@@ -156,7 +154,7 @@ func (sc *ShowtimeHandler) UpdateShowtime(c *gin.Context) {
 		TierPrices: req.TierPrices,
 	}
 
-	if err := repository.UpdateShowtime(c.Request.Context(), sc.DB, &showtime); err != nil {
+	if err := UpdateShowtime(c.Request.Context(), sc.DB, &showtime); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "Showtime not found"})
 			return
@@ -207,7 +205,7 @@ func (sc *ShowtimeHandler) GetShowtimesbyMovie(c *gin.Context) {
 		}
 	}
 	includePast := strings.EqualFold(strings.TrimSpace(c.Query("include_past")), "true")
-	showtimes, err := repository.GetShowtimesbyMovie(c.Request.Context(), sc.DB, movieID, CityID, date, includePast)
+	showtimes, err := GetShowtimesbyMovie(c.Request.Context(), sc.DB, movieID, CityID, date, includePast)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"error": "failed to fetch showtimes",
@@ -220,14 +218,14 @@ func (sc *ShowtimeHandler) GetShowtimesbyMovie(c *gin.Context) {
 }
 func (sc *ShowtimeHandler) GetShowtimeSeats(c *gin.Context) {
 	showtimeID := c.Param("id")
-	seats, err := repository.GetShowtimeSeats(c.Request.Context(), sc.DB, sc.RDB, showtimeID)
+	seats, err := GetShowtimeSeats(c.Request.Context(), sc.DB, sc.RDB, showtimeID)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"error": "Failed to fetch showtime seats",
 		})
 		return
 	}
-	showtime, _ := repository.GetShowtimeByID(c.Request.Context(), sc.DB, showtimeID)
+	showtime, _ := GetShowtimeByID(c.Request.Context(), sc.DB, showtimeID)
 	c.JSON(http.StatusOK, gin.H{
 		"showtime": showtime,
 		"seats":    seats,
@@ -306,7 +304,7 @@ func (sc *ShowtimeHandler) DeleteShowtime(c *gin.Context) {
 		return
 	}
 
-	if err := repository.DeleteShowtime(c.Request.Context(), sc.DB, showtimeID); err != nil {
+	if err := DeleteShowtime(c.Request.Context(), sc.DB, showtimeID); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "Showtime not found"})
 			return
