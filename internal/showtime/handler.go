@@ -4,228 +4,84 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"strconv"
-	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
 )
 
 type ShowtimeHandler struct {
-	DB  *pgxpool.Pool
-	RDB *redis.Client
+	Service *ShowtimeService
 }
 
 func NewShowtimeHandler(db *pgxpool.Pool, rdb *redis.Client) *ShowtimeHandler {
-	return &ShowtimeHandler{DB: db, RDB: rdb}
+	return &ShowtimeHandler{Service: NewShowtimeService(db, rdb)}
 }
+
+func writeServiceError(c *gin.Context, err error, fallbackMessage string) {
+	var svcErr *ServiceError
+	if errors.As(err, &svcErr) {
+		c.JSON(svcErr.Status, gin.H{"error": svcErr.Error()})
+		return
+	}
+	c.JSON(http.StatusInternalServerError, gin.H{"error": fallbackMessage})
+}
+
 func (sc *ShowtimeHandler) CreateShowtime(c *gin.Context) {
-	var req struct {
-		MovieID    string             `json:"movie_id" binding:"required"`
-		ScreenID   string             `json:"screen_id" binding:"required"`
-		StartTime  string             `json:"start_time" binding:"required"`
-		Language   string             `json:"language" binding:"required"`
-		Format     string             `json:"format" binding:"required"`
-		Price      float64            `json:"price"`
-		TierPrices map[string]float64 `json:"tier_prices"`
-	}
+	var req ShowtimeRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"error": err.Error(),
-		})
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	if req.Price <= 0 && len(req.TierPrices) == 0 {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"error": "Price or tier_prices is required",
-		})
-		return
-	}
-	parsedTime, err := time.Parse(time.RFC3339, strings.TrimSpace(req.StartTime))
+
+	showtime, err := sc.Service.CreateShowtime(c.Request.Context(), req)
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"error": "Invalid start_time format. Use ISO-8601 / RFC3339 (e.g. 2026-11-22T18:30:00+05:30)",
-		})
+		writeServiceError(c, err, "failed to create showtime")
 		return
 	}
-	ist := time.FixedZone("IST", 5*60*60+30*60)
-	parsedTime = parsedTime.In(ist)
-	now := time.Now().In(ist)
-	startOfToday := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, ist)
-	if parsedTime.Before(startOfToday) {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"error": "Showtime and seats cannot be created before today's date",
-		})
-		return
-	}
-	showtime := ShowTime{
-		MovieID:    strings.TrimSpace(req.MovieID),
-		ScreenID:   strings.TrimSpace(req.ScreenID),
-		StartTime:  parsedTime,
-		Language:   strings.TrimSpace(req.Language),
-		Format:     strings.TrimSpace(req.Format),
-		Price:      req.Price,
-		TierPrices: req.TierPrices,
-	}
-	if err := CreateShowtime(c.Request.Context(), sc.DB, &showtime); err != nil {
-		var pgErr *pgconn.PgError
-		//pgErr.Code == "23503" (foreign_key_violation):
-		// movie_id or screen_id does not exist → 400 Bad Request.
-		if errors.As(err, &pgErr) && pgErr.Code == "23503" {
-			c.JSON(http.StatusBadRequest, gin.H{
-				"error": "Invalid movie_id or screen_id: record does not exist",
-			})
-			return
-		}
-		//pgErr.Code == "23P01" (exclusion_violation)
-		//  or "screen time collision": Overlaps an existing
-		// screening on the same screen → 409 Conflict.
-		if (errors.As(err, &pgErr) && pgErr.Code == "23P01") || strings.HasPrefix(err.Error(), "screen time collision") {
-			c.JSON(http.StatusConflict, gin.H{
-				"error": err.Error(),
-			})
-			return
-		}
-		if err.Error() == "screen has no seats configured" || err.Error() == "movie not found" {
-			c.JSON(http.StatusBadRequest, gin.H{
-				"error": err.Error(),
-			})
-			return
-		}
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"error": "failed to create showtime",
-		})
-		return
-	}
-	c.JSON(http.StatusCreated, gin.H{
-		"showtime": showtime,
-	})
+
+	c.JSON(http.StatusCreated, gin.H{"showtime": showtime})
 }
+
 func (sc *ShowtimeHandler) UpdateShowtime(c *gin.Context) {
 	showtimeID := c.Param("id")
-	if showtimeID == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Showtime ID is required"})
-		return
-	}
-
-	var req struct {
-		MovieID    string             `json:"movie_id"`
-		ScreenID   string             `json:"screen_id" binding:"required"`
-		StartTime  string             `json:"start_time" binding:"required"`
-		Language   string             `json:"language" binding:"required"`
-		Format     string             `json:"format" binding:"required"`
-		Price      float64            `json:"price"`
-		TierPrices map[string]float64 `json:"tier_prices"`
-	}
+	var req ShowtimeRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"error": err.Error(),
-		})
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	if req.Price <= 0 && len(req.TierPrices) == 0 {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"error": "Price or tier_prices is required",
-		})
-		return
-	}
-	parsedTime, err := time.Parse(time.RFC3339, strings.TrimSpace(req.StartTime))
+
+	showtime, err := sc.Service.UpdateShowtime(c.Request.Context(), showtimeID, req)
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"error": "Invalid start_time format. Use ISO-8601 / RFC3339",
-		})
-		return
-	}
-	ist := time.FixedZone("IST", 5*60*60+30*60)
-	parsedTime = parsedTime.In(ist)
-
-	showtime := ShowTime{
-		ID:         showtimeID,
-		MovieID:    strings.TrimSpace(req.MovieID),
-		ScreenID:   strings.TrimSpace(req.ScreenID),
-		StartTime:  parsedTime,
-		Language:   strings.TrimSpace(req.Language),
-		Format:     strings.TrimSpace(req.Format),
-		Price:      req.Price,
-		TierPrices: req.TierPrices,
-	}
-
-	if err := UpdateShowtime(c.Request.Context(), sc.DB, &showtime); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			c.JSON(http.StatusNotFound, gin.H{"error": "Showtime not found"})
-			return
-		}
-		var pgErr *pgconn.PgError
-		//23503 → 400 Bad Request (invalid movie_id or screen_id).
-		if errors.As(err, &pgErr) && pgErr.Code == "23503" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid movie_id or screen_id: record does not exist"})
-			return
-		}
-		// 23P01 or "screen time collision" → 409 Conflict (time overlap with another screening).
-		if (errors.As(err, &pgErr) && pgErr.Code == "23P01") || strings.HasPrefix(err.Error(), "screen time collision") {
-			c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
-			return
-		}
-		if strings.HasPrefix(err.Error(), "cannot change screen") || err.Error() == "screen has no seats configured" || err.Error() == "movie not found" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-			return
-		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to update showtime"})
+		writeServiceError(c, err, "failed to update showtime")
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"showtime": showtime,
-	})
+	c.JSON(http.StatusOK, gin.H{"showtime": showtime})
 }
+
 func (sc *ShowtimeHandler) GetShowtimesbyMovie(c *gin.Context) {
-	movieID := c.Param("id")
-	CityID := 0
-	if cityIDStr := strings.TrimSpace(c.Query("city_id")); cityIDStr != "" {
-		parsed, err := strconv.Atoi(cityIDStr)
-		if err != nil || parsed < 1 {
-			c.JSON(http.StatusBadRequest, gin.H{
-				"error": "Invalid city_id query parameter",
-			})
-			return
-		}
-		CityID = parsed
-	}
-	date := strings.TrimSpace(c.Query("date"))
-	if date != "" {
-		if _, err := time.Parse("2006-01-02", date); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{
-				"error": "Invalid date format, use YYYY-MM-DD",
-			})
-			return
-		}
-	}
-	includePast := strings.EqualFold(strings.TrimSpace(c.Query("include_past")), "true")
-	showtimes, err := GetShowtimesbyMovie(c.Request.Context(), sc.DB, movieID, CityID, date, includePast)
+	showtimes, err := sc.Service.GetShowtimesbyMovie(
+		c.Request.Context(),
+		c.Param("id"),
+		c.Query("city_id"),
+		c.Query("date"),
+		c.Query("include_past"),
+	)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"error": "failed to fetch showtimes",
-		})
+		writeServiceError(c, err, "failed to fetch showtimes")
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{
-		"showtimes": showtimes,
-	})
+	c.JSON(http.StatusOK, gin.H{"showtimes": showtimes})
 }
+
 func (sc *ShowtimeHandler) GetShowtimeSeats(c *gin.Context) {
-	showtimeID := c.Param("id")
-	seats, err := GetShowtimeSeats(c.Request.Context(), sc.DB, sc.RDB, showtimeID)
+	showtime, seats, err := sc.Service.GetShowtimeSeats(c.Request.Context(), c.Param("id"))
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"error": "Failed to fetch showtime seats",
-		})
+		writeServiceError(c, err, "Failed to fetch showtime seats")
 		return
 	}
-	showtime, _ := GetShowtimeByID(c.Request.Context(), sc.DB, showtimeID)
 	c.JSON(http.StatusOK, gin.H{
 		"showtime": showtime,
 		"seats":    seats,
@@ -247,7 +103,7 @@ func (sc *ShowtimeHandler) StreamSeats(c *gin.Context) {
 
 	//opens a dedicated Pub/Sub subscription on the topic channel
 	// for that specific showtime
-	pubsub := sc.RDB.Subscribe(ctx, "showtime:"+showtimeID)
+	pubsub := sc.Service.SubscribeSeats(ctx, showtimeID)
 	//guarantees the Redis connection is released when the stream ends.
 	defer pubsub.Close()
 
@@ -297,21 +153,11 @@ func (sc *ShowtimeHandler) StreamSeats(c *gin.Context) {
 		}
 	})
 }
+
 func (sc *ShowtimeHandler) DeleteShowtime(c *gin.Context) {
-	showtimeID := c.Param("id")
-	if showtimeID == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Showtime ID is required"})
+	if err := sc.Service.DeleteShowtime(c.Request.Context(), c.Param("id")); err != nil {
+		writeServiceError(c, err, "Failed to delete showtime")
 		return
 	}
-
-	if err := DeleteShowtime(c.Request.Context(), sc.DB, showtimeID); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			c.JSON(http.StatusNotFound, gin.H{"error": "Showtime not found"})
-			return
-		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to delete showtime"})
-		return
-	}
-
 	c.JSON(http.StatusOK, gin.H{"message": "Showtime deleted successfully"})
 }

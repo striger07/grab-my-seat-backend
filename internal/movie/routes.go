@@ -9,7 +9,7 @@ import (
 )
 
 func RegisterRoutes(v1 *gin.RouterGroup, db *pgxpool.Pool, cfg *config.Config) {
-	h := NewMovieController(db)
+	h := NewMovieHandler(db)
 
 	v1.GET("/movies", h.GetMovies)
 	v1.GET("/movies/:id", h.GetMoviesbyID)

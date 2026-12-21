@@ -11,16 +11,21 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-// Standard booking errors
+// defining standard errors so we can use it again and again in this file
 var (
 	ErrSeatsUnavailable = errors.New("one or more selected seats are no longer available")
 	ErrLockExpired      = errors.New("seat lock has expired, please select seats again")
 	ErrBookingInvalid   = errors.New("booking not found or cannot be confirmed")
 )
 
-func GetShowtimePricing(ctx context.Context, db *pgxpool.Pool, showtimeID string) (float64, map[string]float64, error) {
+// GetShowtimePricing fetches the base ticket price and any seat-tier prices
+func GetShowtimePricing(ctx context.Context,
+	db *pgxpool.Pool, showtimeID string) (float64, map[string]float64, error) {
 	var ticketPrice float64
 	var tierBytes []byte
+	//status = 'ACTIVE' AND start_time > NOW()
+	// ensures you can't lock or buy tickets
+	// for a cancelled showtime or a show that has already started.
 	err := db.QueryRow(ctx, `
 		SELECT price, COALESCE(tier_prices, '{}'::jsonb)
 		FROM showtimes
@@ -29,7 +34,7 @@ func GetShowtimePricing(ctx context.Context, db *pgxpool.Pool, showtimeID string
 	if err != nil {
 		return 0, nil, err
 	}
-
+	//converts json to go format
 	tierPrices := map[string]float64{}
 	if len(tierBytes) > 0 {
 		_ = json.Unmarshal(tierBytes, &tierPrices)
@@ -37,7 +42,12 @@ func GetShowtimePricing(ctx context.Context, db *pgxpool.Pool, showtimeID string
 	return ticketPrice, tierPrices, nil
 }
 
-func GetShowtimeSeatsForBooking(ctx context.Context, db *pgxpool.Pool, showtimeID string, seatIDs []string) ([]SeatCheckRow, error) {
+// GetShowtimeSeatsForBooking fetches the status
+// (e.g., AVAILABLE, BOOKED) and seat tier (e.g., BASIC, PRIME, RECLINER)
+func GetShowtimeSeatsForBooking(ctx context.Context, db *pgxpool.Pool,
+	showtimeID string, seatIDs []string) ([]SeatCheckRow, error) {
+	//showtime_seats holds the live booking status for that showtime
+	//Joining seats gives you the seat_type
 	rows, err := db.Query(ctx, `
 		SELECT ss.id, ss.status, s.seat_type
 		FROM showtime_seats ss
@@ -49,6 +59,8 @@ func GetShowtimeSeatsForBooking(ctx context.Context, db *pgxpool.Pool, showtimeI
 	}
 	defer rows.Close()
 
+	// now fetching the rows come
+	//here we fetch every row
 	var result []SeatCheckRow
 	for rows.Next() {
 		var r SeatCheckRow
@@ -60,14 +72,19 @@ func GetShowtimeSeatsForBooking(ctx context.Context, db *pgxpool.Pool, showtimeI
 	return result, rows.Err()
 }
 
-func SetSeatLock(ctx context.Context, rdb *redis.Client, key, userID string, ttl time.Duration) (bool, error) {
+// setting lock for a seat
+func SetSeatLock(ctx context.Context, rdb *redis.Client,
+	key, userID string, ttl time.Duration) (bool, error) {
+	//here we use SETNX
 	return rdb.SetNX(ctx, key, userID, ttl).Result()
 }
 
+// getting owner of that seat
 func GetSeatLockOwner(ctx context.Context, rdb *redis.Client, key string) (string, error) {
 	return rdb.Get(ctx, key).Result()
 }
 
+// deleting the redis keys
 func DeleteRedisKeys(ctx context.Context, rdb *redis.Client, keys ...string) error {
 	if len(keys) == 0 {
 		return nil
@@ -75,7 +92,9 @@ func DeleteRedisKeys(ctx context.Context, rdb *redis.Client, keys ...string) err
 	return rdb.Del(ctx, keys...).Err()
 }
 
-func SavePendingBooking(ctx context.Context, rdb *redis.Client, key string, data PendingBookingCache, ttl time.Duration) error {
+// SavePendingBooking stores the pending booking session in Redis with a TTL.
+func SavePendingBooking(ctx context.Context, rdb *redis.Client,
+	key string, data PendingBookingCache, ttl time.Duration) error {
 	payloadBytes, err := json.Marshal(data)
 	if err != nil {
 		return err
@@ -83,7 +102,10 @@ func SavePendingBooking(ctx context.Context, rdb *redis.Client, key string, data
 	return rdb.Set(ctx, key, payloadBytes, ttl).Err()
 }
 
+// fetching the pending bookings
 func GetPendingBooking(ctx context.Context, rdb *redis.Client, key string) (*PendingBookingCache, error) {
+	//getting the details of a pending booking
+	//through rdb.get
 	rawPending, err := rdb.Get(ctx, key).Result()
 	if err != nil {
 		if errors.Is(err, redis.Nil) {
@@ -91,6 +113,8 @@ func GetPendingBooking(ctx context.Context, rdb *redis.Client, key string) (*Pen
 		}
 		return nil, err
 	}
+	// pending booking cache stores the details of a pending booking
+	//json.Unmarshal converts JSON bytes -> Go struct
 	var pending PendingBookingCache
 	if err := json.Unmarshal([]byte(rawPending), &pending); err != nil {
 		return nil, ErrBookingInvalid
@@ -98,7 +122,11 @@ func GetPendingBooking(ctx context.Context, rdb *redis.Client, key string) (*Pen
 	return &pending, nil
 }
 
-func InsertConfirmedBookingTx(ctx context.Context, db *pgxpool.Pool, booking *Booking, seatIDs []string, paymentMethod, paymentRef string) error {
+// InsertConfirmedBookingTx atomically creates
+// the permanent CONFIRMED booking row and marks the
+// selected seats as BOOKED inside a single PostgreSQL transaction
+func InsertConfirmedBookingTx(ctx context.Context, db *pgxpool.Pool,
+	booking *Booking, seatIDs []string, paymentMethod, paymentRef string) error {
 	tx, err := db.Begin(ctx)
 	if err != nil {
 		return err
@@ -106,7 +134,8 @@ func InsertConfirmedBookingTx(ctx context.Context, db *pgxpool.Pool, booking *Bo
 	defer tx.Rollback(ctx)
 
 	err = tx.QueryRow(ctx, `
-		INSERT INTO bookings (id, user_id, showtime_id, total_amount, status, payment_method, payment_ref, created_at)
+		INSERT INTO bookings (id, user_id, showtime_id, total_amount,
+		status, payment_method, payment_ref, created_at)
 		VALUES ($1, $2, $3, $4, 'CONFIRMED', $5, $6, $7)
 		RETURNING status, payment_method, payment_ref
 	`, booking.ID, booking.UserID, booking.ShowtimeID, booking.TotalAmount, paymentMethod, paymentRef, booking.CreatedAt).
@@ -126,11 +155,21 @@ func InsertConfirmedBookingTx(ctx context.Context, db *pgxpool.Pool, booking *Bo
 	if tag.RowsAffected() != int64(len(seatIDs)) {
 		return ErrSeatsUnavailable
 	}
-
 	return tx.Commit(ctx)
 }
 
-func GetUserBookings(ctx context.Context, db *pgxpool.Pool, userID string) ([]UserBookingView, error) {
+func GetUserBookings(ctx context.Context,
+	db *pgxpool.Pool, userID string) ([]UserBookingView, error) {
+	// Joining all 8 tables to build the user's booking history
+	// that will be further sent to the user
+	//joins (showtimes->movies,screens->theater)
+	//left join for showtimes_seats and seats are important here
+	// When a user cancels a ticket (CancelBooking)
+	// showtime_seats.booking_id is reset to NULL
+	//  so those seats can be booked by someone else.
+	//  If this used an INNER JOIN,
+	// canceled bookings would disappear
+	// from the user's history—LEFT JOIN keeps the canceled booking record visible.
 	rows, err := db.Query(ctx, `
 		SELECT
 			b.id AS booking_id,
@@ -188,6 +227,9 @@ func CancelBookingTx(ctx context.Context, db *pgxpool.Pool, bookingID, userID st
 	}
 	defer tx.Rollback(ctx)
 
+	// b.id = $1 AND b.user_id = $2: Ensures a user can only cancel their own booking.
+	// UPPER(b.status) != 'CANCELLED': Prevents double cancellation of the
+	// same booking.
 	tag, err := tx.Exec(ctx, `
 		UPDATE bookings b
 		SET status = 'CANCELLED'
@@ -204,7 +246,7 @@ func CancelBookingTx(ctx context.Context, db *pgxpool.Pool, bookingID, userID st
 	if tag.RowsAffected() == 0 {
 		return "", nil, pgx.ErrNoRows
 	}
-
+	// Reset the status of all seats associated with this booking to AVAILABLE
 	rows, err := tx.Query(ctx, `
 		UPDATE showtime_seats
 		SET status = 'AVAILABLE', booking_id = NULL, locked_by = NULL, locked_until = NULL

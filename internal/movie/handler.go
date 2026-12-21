@@ -3,22 +3,18 @@ package movie
 import (
 	"errors"
 	"net/http"
-	"strconv"
 	"strings"
-	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-type MovieController struct {
-	DB *pgxpool.Pool
+type MovieHandler struct {
+	Service *MovieService
 }
 
-func NewMovieController(db *pgxpool.Pool) *MovieController {
-	return &MovieController{DB: db}
+func NewMovieHandler(db *pgxpool.Pool) *MovieHandler {
+	return &MovieHandler{Service: NewMovieService(db)}
 }
 
 type movieRequest struct {
@@ -35,72 +31,43 @@ type movieRequest struct {
 	ReleaseDate  string   `json:"release_date" binding:"required"`
 }
 
-func parseReleaseDate(datestr string) (time.Time, error) {
-	if t, err := time.Parse("2006-01-02", strings.TrimSpace(datestr)); err == nil {
-		return t, nil
+func writeServiceError(c *gin.Context, err error, fallbackMessage string) {
+	var svcErr *ServiceError
+	if errors.As(err, &svcErr) {
+		c.JSON(svcErr.Status, gin.H{"error": svcErr.Error()})
+		return
 	}
-	return time.Parse(time.RFC3339, strings.TrimSpace(datestr))
+	c.JSON(http.StatusInternalServerError, gin.H{"error": fallbackMessage})
 }
 
-func (mc *MovieController) GetMovies(c *gin.Context) {
-	section := strings.TrimSpace(c.Query("section"))
-	language := strings.TrimSpace(c.Query("language"))
-	genre := strings.TrimSpace(c.Query("genre"))
-	search := strings.TrimSpace(c.Query("search"))
-	sortBy := strings.TrimSpace(c.Query("sort"))
-
-	//Defaults to limit = 0 (no limit, used by Home page carousels) and page = 1.
-	//Only accepts positive integers (parsedLimit > 0, parsedPage > 0)
-	// to prevent negative LIMIT/OFFSET SQL errors.
-	//Computes offset = (page - 1) * limit when pagination is active.
-	limit := 0
-	offset := 0
-	page := 1
-
-	if limitStr := strings.TrimSpace(c.Query("limit")); limitStr != "" {
-		if parsedLimit, err := strconv.Atoi(limitStr); err == nil && parsedLimit > 0 {
-			limit = parsedLimit
-		}
-	}
-	if pageStr := strings.TrimSpace(c.Query("page")); pageStr != "" {
-		if parsedPage, err := strconv.Atoi(pageStr); err == nil && parsedPage > 0 {
-			page = parsedPage
-		}
-	}
-	if limit > 0 {
-		offset = (page - 1) * limit
-	}
-
-	movies, total, err := GetMovies(c.Request.Context(), mc.DB, section, language, genre, search, sortBy, limit, offset)
+func (mc *MovieHandler) GetMovies(c *gin.Context) {
+	res, err := mc.Service.GetMovies(
+		c.Request.Context(),
+		c.Query("section"),
+		c.Query("language"),
+		c.Query("genre"),
+		c.Query("search"),
+		c.Query("sort"),
+		c.Query("limit"),
+		c.Query("page"),
+	)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"error": "Failed to fetch movies",
-		})
+		writeServiceError(c, err, "Failed to fetch movies")
 		return
 	}
 
 	c.JSON(http.StatusOK, gin.H{
-		"movies": movies,
-		"total":  total,
-		"page":   page,
-		"limit":  limit,
+		"movies": res.Movies,
+		"total":  res.Total,
+		"page":   res.Page,
+		"limit":  res.Limit,
 	})
 }
 
-func (mc *MovieController) GetMoviesbyID(c *gin.Context) {
-	id := c.Param("id")
-
-	movie, err := GetMoviesbyID(c.Request.Context(), mc.DB, id)
+func (mc *MovieHandler) GetMoviesbyID(c *gin.Context) {
+	movie, err := mc.Service.GetMoviesbyID(c.Request.Context(), c.Param("id"))
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			c.JSON(http.StatusNotFound, gin.H{
-				"error": "Movie not found",
-			})
-			return
-		}
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"error": "Failed to fetch movie",
-		})
+		writeServiceError(c, err, "Failed to fetch movie")
 		return
 	}
 
@@ -109,7 +76,7 @@ func (mc *MovieController) GetMoviesbyID(c *gin.Context) {
 	})
 }
 
-func (mc *MovieController) CreateMovie(c *gin.Context) {
+func (mc *MovieHandler) CreateMovie(c *gin.Context) {
 	var req movieRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
@@ -118,32 +85,9 @@ func (mc *MovieController) CreateMovie(c *gin.Context) {
 		return
 	}
 
-	releaseDate, err := parseReleaseDate(req.ReleaseDate)
+	movie, err := mc.Service.CreateMovie(c.Request.Context(), req)
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"error": "Invalid release_date format. Use YYYY-MM-DD",
-		})
-		return
-	}
-
-	movie := Movie{
-		Title:        strings.TrimSpace(req.Title),
-		Description:  req.Description,
-		Certificates: req.Certificates,
-		PosterURL:    strings.TrimSpace(req.PosterURL),
-		Rating:       req.Rating,
-		DurationMins: req.DurationMins,
-		Genres:       req.Genres,
-		Languages:    req.Languages,
-		Formats:      req.Formats,
-		SectionTag:   strings.TrimSpace(req.SectionTag),
-		ReleaseDate:  releaseDate,
-	}
-
-	if err := CreateMovie(c.Request.Context(), mc.DB, &movie); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"error": "Failed to create movie",
-		})
+		writeServiceError(c, err, "Failed to create movie")
 		return
 	}
 
@@ -152,7 +96,7 @@ func (mc *MovieController) CreateMovie(c *gin.Context) {
 	})
 }
 
-func (mc *MovieController) UpdateMovie(c *gin.Context) {
+func (mc *MovieHandler) UpdateMovie(c *gin.Context) {
 	id := c.Param("id")
 
 	var req movieRequest
@@ -163,40 +107,9 @@ func (mc *MovieController) UpdateMovie(c *gin.Context) {
 		return
 	}
 
-	releaseDate, err := parseReleaseDate(req.ReleaseDate)
+	updated, err := mc.Service.UpdateMovie(c.Request.Context(), id, req)
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"error": "Invalid release_date format. Use YYYY-MM-DD",
-		})
-		return
-	}
-
-	movie := Movie{
-		ID:           id,
-		Title:        strings.TrimSpace(req.Title),
-		Description:  req.Description,
-		Certificates: req.Certificates,
-		PosterURL:    strings.TrimSpace(req.PosterURL),
-		Rating:       req.Rating,
-		DurationMins: req.DurationMins,
-		Genres:       req.Genres,
-		Languages:    req.Languages,
-		Formats:      req.Formats,
-		SectionTag:   strings.TrimSpace(req.SectionTag),
-		ReleaseDate:  releaseDate,
-	}
-
-	updated, err := UpdateMovie(c.Request.Context(), mc.DB, &movie)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			c.JSON(http.StatusNotFound, gin.H{
-				"error": "Movie not found",
-			})
-			return
-		}
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"error": "Failed to update the movie",
-		})
+		writeServiceError(c, err, "Failed to update the movie")
 		return
 	}
 
@@ -205,19 +118,9 @@ func (mc *MovieController) UpdateMovie(c *gin.Context) {
 	})
 }
 
-func (mc *MovieController) DeleteMovie(c *gin.Context) {
-	id := c.Param("id")
-
-	if err := DeleteMovie(c.Request.Context(), mc.DB, id); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			c.JSON(http.StatusNotFound, gin.H{
-				"error": "Movie not found",
-			})
-			return
-		}
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"error": "Failed to delete the movie",
-		})
+func (mc *MovieHandler) DeleteMovie(c *gin.Context) {
+	if err := mc.Service.DeleteMovie(c.Request.Context(), c.Param("id")); err != nil {
+		writeServiceError(c, err, "Failed to delete the movie")
 		return
 	}
 
@@ -226,17 +129,16 @@ func (mc *MovieController) DeleteMovie(c *gin.Context) {
 	})
 }
 
-func (mc *MovieController) GetMovieReviews(c *gin.Context) {
-	movieID := strings.TrimSpace(c.Param("id"))
-	reviews, err := GetMovieReviews(c.Request.Context(), mc.DB, movieID)
+func (mc *MovieHandler) GetMovieReviews(c *gin.Context) {
+	reviews, err := mc.Service.GetMovieReviews(c.Request.Context(), c.Param("id"))
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to fetch reviews"})
+		writeServiceError(c, err, "Failed to fetch reviews")
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"reviews": reviews})
 }
 
-func (mc *MovieController) SubmitMovieReview(c *gin.Context) {
+func (mc *MovieHandler) SubmitMovieReview(c *gin.Context) {
 	val, exists := c.Get("userID")
 	userID, ok := val.(string)
 	if !exists || !ok || strings.TrimSpace(userID) == "" {
@@ -244,7 +146,6 @@ func (mc *MovieController) SubmitMovieReview(c *gin.Context) {
 		return
 	}
 
-	movieID := strings.TrimSpace(c.Param("id"))
 	var req struct {
 		Rating     int    `json:"rating" binding:"required,min=1,max=5"`
 		ReviewText string `json:"review_text"`
@@ -254,19 +155,9 @@ func (mc *MovieController) SubmitMovieReview(c *gin.Context) {
 		return
 	}
 
-	cleanReview := strings.TrimSpace(req.ReviewText)
-	avgUserRating, err := UpsertMovieReview(c.Request.Context(), mc.DB, userID, movieID, req.Rating, cleanReview)
+	avgUserRating, err := mc.Service.SubmitMovieReview(c.Request.Context(), userID, c.Param("id"), req.Rating, req.ReviewText)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			c.JSON(http.StatusNotFound, gin.H{"error": "Movie not found"})
-			return
-		}
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && (pgErr.Code == "22P02" || pgErr.Code == "23503") {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid movie ID"})
-			return
-		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to submit review"})
+		writeServiceError(c, err, "Failed to submit review")
 		return
 	}
 
@@ -275,14 +166,10 @@ func (mc *MovieController) SubmitMovieReview(c *gin.Context) {
 		"message":      "Review submitted successfully",
 	})
 }
-func (mc *MovieController) SetFeaturedMovie(c *gin.Context) {
-	id := c.Param("id")
-	if err := SetFeaturedMovie(c.Request.Context(), mc.DB, id); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			c.JSON(http.StatusNotFound, gin.H{"error": "Movie not found"})
-			return
-		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to set featured movie"})
+
+func (mc *MovieHandler) SetFeaturedMovie(c *gin.Context) {
+	if err := mc.Service.SetFeaturedMovie(c.Request.Context(), c.Param("id")); err != nil {
+		writeServiceError(c, err, "Failed to set featured movie")
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"message": "Front page movie updated"})

@@ -24,12 +24,31 @@ func toIST(t time.Time) time.Time {
 	return t.In(istLocation)
 }
 
+// resolveTierPrice figures out the exact ticket price
+// for a single seat based on its category
+// (BASIC, PRIME, RECLINER, etc.) while safely
+//
+//	falling back to the showtime's base price if no matching tier price exists.
+//
+// tierPrices is a map of seat category names (normalized to uppercase) to their respective prices.
+// seatType: the seat's category from the seats table
+// fallbackPrice: the showtime's base st.price (used if the tier isn't found).
 func resolveTierPrice(tierPrices map[string]float64, seatType string, fallbackPrice float64) float64 {
 	if len(tierPrices) > 0 {
 		upper := strings.ToUpper(strings.TrimSpace(seatType))
+		//Checks if the exact uppercase key (like "PRIME")
+		// exists in tierPrices (ok == true)
+		// and has a valid positive price (p > 0)
+		//  If so, it returns p immediately
 		if p, ok := tierPrices[upper]; ok && p > 0 {
 			return p
 		}
+		//Case-insensitive fallback loop: If the fast path
+		// didn't match (for instance, if older data
+		//  in the database was saved as "Prime" or "recliner "
+		//  instead of "PRIME"), it loops through every key-value pair in tierPrices.
+		//Fallback case-insensitive scan (strings.EqualFold)
+		//  in case older keys in JSONB weren't uppercase
 		for k, v := range tierPrices {
 			if strings.EqualFold(strings.TrimSpace(k), upper) && v > 0 {
 				return v
@@ -50,10 +69,15 @@ func CreateShowtime(ctx context.Context, db *pgxpool.Pool, st *ShowTime) error {
 	if err := tx.QueryRow(ctx, `SELECT duration_mins FROM movies WHERE id = $1`, st.MovieID).Scan(&durationMins); err != nil {
 		return fmt.Errorf("movie not found")
 	}
-
+	//here we are calculating the end time of the showtime by
+	//adding the duration of the movie and 20 minutes buffer time to the start time
 	st.StartTime = toIST(st.StartTime)
 	st.EndTime = st.StartTime.Add(time.Duration(durationMins+20) * time.Minute)
 
+	// Tracks minTierPrice: if st.Price <= 0
+	// (e.g., an admin only entered tier prices),
+	//st.Price automatically defaults to the lowest tier price
+	// ("Starting at ₹X") before marshaling normalizedTiers into JSON bytes (tierPricesJSON).
 	normalizedTiers := make(map[string]float64)
 	var minTierPrice float64
 	for k, v := range st.TierPrices {
@@ -74,9 +98,11 @@ func CreateShowtime(ctx context.Context, db *pgxpool.Pool, st *ShowTime) error {
 	if err != nil {
 		return err
 	}
-
+	//inserting into showtimes table
+	//the value provided by the admin
 	showtimeQuery := `
-		INSERT INTO showtimes (movie_id, screen_id, start_time, end_time, language, format, price, tier_prices)
+		INSERT INTO showtimes (movie_id, screen_id,
+		start_time, end_time, language, format, price, tier_prices)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 		RETURNING id, status
 	`
