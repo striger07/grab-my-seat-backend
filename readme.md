@@ -5,7 +5,7 @@
 ## Table of Contents
 
 1. [Complete Technology Stack](#1-complete-technology-stack)
-2. [System Architecture & Diagrams (ER, Class, User, User Flow, UML Sequence)](#2-system-architecture--diagrams-er-class-user-user-flow-uml-sequence)
+2. [System Architecture & Diagrams (ER, Class, User Flow)](#2-system-architecture--diagrams-er-class-user-flow)
 3. [PostgreSQL Database Schema, Indexes & Migrations](#3-postgresql-database-schema-indexes--migrations)
 4. [End-to-End System Flows](#4-end-to-end-system-flows)
 5. [Complete Feature Inventory](#5-complete-feature-inventory)
@@ -48,7 +48,7 @@
 
 ---
 
-## 2. System Architecture & Diagrams (ER, Class, User, User Flow, UML Sequence)
+## 2. System Architecture & Diagrams (ER, Class, User Flow)
 
 > **Note:** All diagrams below use **Mermaid** syntax, which renders automatically on GitHub, GitLab, Notion, VS Code, or at [mermaid.live](https://mermaid.live).
 
@@ -370,53 +370,7 @@ classDiagram
     BookingService ..> ServiceError : returns
 ```
 
-### 2.3 User Diagram (Actors & Capabilities)
-
-```mermaid
-flowchart LR
-    Guest([Guest User])
-    AuthUser([Authenticated User])
-    Admin([Admin User])
-
-    subgraph Discovery["Discovery & Catalog"]
-        UC1(Browse Movies & Carousels)
-        UC2(Filter by City, Language, Genre & Search)
-        UC3(View Movie Details & Reviews)
-        UC4(View Theatres & Showtime Slots)
-        UC5(View Live Seat Map via SSE)
-    end
-
-    subgraph Account["Account & Profile"]
-        UC6(Register / Login via Email or Google)
-        UC7(Edit Profile & Avatar)
-        UC8(Submit / Update Movie Review)
-    end
-
-    subgraph BookingFlow["Seat Locking & Ticketing"]
-        UC9(Lock Seats for 10 min via Redis SETNX)
-        UC10(Complete Payment & Confirm Booking)
-        UC11(Release Pending Locks on Abandon)
-        UC12(View Booking History & Ticket)
-        UC13(Cancel Upcoming Booking)
-        UC14(Verify Ticket by Reference / ID)
-    end
-
-    subgraph AdminOps["Admin Management"]
-        UC15(CRUD Movies & Set Featured Movie)
-        UC16(Create Cities & CRUD Theatres)
-        UC17(Bulk Upload Theatres via CSV & Email Reports)
-        UC18(Create Screens with Tiered Seat Grids)
-        UC19(Schedule, Update & Delete Showtimes)
-    end
-
-    Guest --> UC1 & UC2 & UC3 & UC4 & UC5 & UC6 & UC14
-    AuthUser --> Discovery
-    AuthUser --> UC7 & UC8 & UC9 & UC10 & UC11 & UC12 & UC13 & UC14
-    Admin --> Discovery
-    Admin --> AdminOps
-```
-
-### 2.4 User Flow Diagram (End-to-End Ticket Booking Journey)
+### 2.3 User Flow Diagram (End-to-End Ticket Booking Journey)
 
 ```mermaid
 flowchart TD
@@ -448,55 +402,6 @@ flowchart TD
     History --> CancelCheck{Cancel Upcoming?}
     CancelCheck -->|Yes| CancelAPI[POST /bookings/:id/cancel] --> CancelDone([Status CANCELLED & Seats Released via SSE])
     CancelCheck -->|No| Enjoy([Attend Movie!])
-```
-
-### 2.5 UML Sequence Diagram — Real-Time Seat Locking, SSE Broadcasting & Checkout Flow
-
-```mermaid
-sequenceDiagram
-    actor UserA as User A (Browser)
-    actor UserB as User B (Live Viewer)
-    participant Gin as Go Gin API (Handler → Service)
-    participant Redis as Redis (Locks & Pub/Sub)
-    participant PG as PostgreSQL (pgxpool)
-
-    %% Initial Load & SSE Subscription
-    UserB->>Gin: GET /api/v1/showtimes/:id/stream (SSE)
-    Gin->>Redis: SUBSCRIBE showtime:<id>
-    UserA->>Gin: GET /api/v1/showtimes/:id/seats
-    Gin->>PG: SELECT permanent seat statuses (AVAILABLE / BOOKED)
-    Gin->>Redis: MGET seat_lock:<showtime_id>:<seat_id>...
-    Gin-->>UserA: Merged live seat map
-
-    %% Atomic Lock Acquisition
-    UserA->>Gin: POST /api/v1/bookings/lock (seat_ids)
-    Gin->>PG: Validate showtime ACTIVE & seats AVAILABLE
-    loop For each requested seat
-        Gin->>Redis: SET seat_lock:<showtime_id>:<seat_id> userA NX EX 600
-    end
-
-    alt Any seat already locked
-        Gin->>Redis: DEL any partial locks acquired in this request
-        Gin-->>UserA: 409 Conflict ("One or more selected seats are no longer available")
-    else All locks acquired
-        Gin->>Redis: SET pending_booking:<booking_id> JSON EX 600
-        Gin->>Redis: PUBLISH showtime:<id> {status: "LOCKED", seat_ids, locked_until}
-        Redis-->>Gin: Pub/Sub message delivered
-        Gin-->>UserB: SSE event: seat-update (Seats turn grey)
-        Gin-->>UserA: 201 Created {booking_id, locked_until, total_amount}
-    end
-
-    %% Checkout & ACID Persistence
-    UserA->>Gin: POST /api/v1/bookings/:id/confirm (payment_method, payment_ref)
-    Gin->>Redis: GET pending_booking:<id> & verify seat_lock ownership
-    Gin->>PG: BEGIN TRANSACTION
-    Gin->>PG: INSERT INTO bookings (status = 'CONFIRMED')
-    Gin->>PG: UPDATE showtime_seats SET status = 'BOOKED', booking_id = :id WHERE status = 'AVAILABLE'
-    Gin->>PG: COMMIT
-    Gin->>Redis: DEL seat_lock:* & pending_booking:<id>
-    Gin->>Redis: PUBLISH showtime:<id> {status: "BOOKED", seat_ids}
-    Gin-->>UserB: SSE event: seat-update (Seats marked booked)
-    Gin-->>UserA: 200 OK (Booking Confirmed)
 ```
 
 ---
@@ -553,18 +458,18 @@ Schema creation and seed data are version-controlled inside `migrations/` and ex
 1. **Initial Seat Map Load:** `GET /api/v1/showtimes/:id/seats` merges permanent PostgreSQL seat statuses (`AVAILABLE` / `BOOKED`) with live Redis locks (`MGET seat_lock:<showtime_id>:<seat_id>...`).
 2. **Live SSE Subscription:** `SeatSelection.jsx` opens an `EventSource` to `GET /api/v1/showtimes/:id/stream` subscribed to Redis Pub/Sub channel `showtime:<id>` (25-second `: ping` heartbeat).
 3. **Atomic Lock Acquisition (`POST /api/v1/bookings/lock`):**
-   - Validates JWT and deduplicates requested seat IDs.
-   - Verifies showtime is `ACTIVE` and in the future (`start_time > NOW()`), calculates total using `resolveTierPrice`.
-   - Locks each seat with `SETNX` (10-minute TTL); rolls back all partial locks on Redis error or `409 Conflict`.
-   - Stores `pending_booking:<booking_id>` in Redis (zero PostgreSQL writes) and broadcasts `LOCKED` over Pub/Sub.
+  - Validates JWT and deduplicates requested seat IDs.
+  - Verifies showtime is `ACTIVE` and in the future (`start_time > NOW()`), calculates total using `resolveTierPrice`.
+  - Locks each seat with `SETNX` (10-minute TTL); rolls back all partial locks on Redis error or `409 Conflict`.
+  - Stores `pending_booking:<booking_id>` in Redis (zero PostgreSQL writes) and broadcasts `LOCKED` over Pub/Sub.
 
 ### C. Checkout, Payment & Persistence Flow
 
 1. **Countdown & Navigation Guard (`Checkout.jsx`):** Live 10-minute countdown derived from `locked_until`. Leaving mid-checkout calls `POST /api/v1/bookings/:id/release` to immediately delete Redis locks and broadcast `AVAILABLE`.
 2. **Payment & Atomic Confirmation (`POST /api/v1/bookings/:id/confirm`):**
-   - Verifies `pending_booking:<id>` and every `seat_lock` key still belong to `userID`.
-   - Runs `InsertConfirmedBookingTx` in PostgreSQL to insert `bookings` (`CONFIRMED`) and update `showtime_seats` (`BOOKED`) where `status = 'AVAILABLE'`.
-   - Deletes temporary Redis keys and broadcasts `BOOKED` over Pub/Sub.
+  - Verifies `pending_booking:<id>` and every `seat_lock` key still belong to `userID`.
+  - Runs `InsertConfirmedBookingTx` in PostgreSQL to insert `bookings` (`CONFIRMED`) and update `showtime_seats` (`BOOKED`) where `status = 'AVAILABLE'`.
+  - Deletes temporary Redis keys and broadcasts `BOOKED` over Pub/Sub.
 
 ### D. Booking History, Cancellation & Admin Operations Flow
 
@@ -577,12 +482,12 @@ Schema creation and seed data are version-controlled inside `migrations/` and ex
 1. **Frontend Submission (`AdminDashboard.jsx`):** Admin clicks **`+ Bulk Upload CSV`**, selects a `.csv` file (`city_id,name,address,logo_url`), enters a notification email, and submits `multipart/form-data` to `POST /api/v1/theaters/bulk-upload`.
 2. **Validation & Queueing (`BulkUploadTheaters` in `internal/venue/bulk.go`):** Validates the email and CSV format, stores the parsed rows in PostgreSQL `bulk_jobs` (`status = 'PENDING'`), pushes `jobID` onto Redis list `queue:bulk_theaters` via `LPUSH`, and immediately returns **`202 Accepted`**.
 3. **Background Processing (`StartBulkTheaterWorker` / `processBulkTheaterJob`):** A goroutine launched in `cmd/main.go` blocks on `BRPOP queue:bulk_theaters`, claims each job (`PROCESSING`), and inserts rows into `theaters`:
-   - Missing or blank `logo_url` values are converted to `NULL` via `NULLIF($4, '')` and fall back to a dark circular acronym badge on the frontend.
-   - Failed rows are translated into readable messages (`23505` duplicate theater, `23503` invalid `city_id`) and written to an in-memory CSV buffer.
-   - Updates `bulk_jobs` with `status` (`COMPLETED`, `COMPLETED_WITH_ERRORS`, or `FAILED`), counts, `error_report`, and `completed_at`.
+  - Missing or blank `logo_url` values are converted to `NULL` via `NULLIF($4, '')` and fall back to a dark circular acronym badge on the frontend.
+  - Failed rows are translated into readable messages (`23505` duplicate theater, `23503` invalid `city_id`) and written to an in-memory CSV buffer.
+  - Updates `bulk_jobs` with `status` (`COMPLETED`, `COMPLETED_WITH_ERRORS`, or `FAILED`), counts, `error_report`, and `completed_at`.
 4. **SendGrid Notification (`pkg/mailer/mailer.go`):** Always emails the summary to `admin_email`:
-   - **All rows succeeded (`failedCount == 0`):** Sends a summary email with **no CSV attachment**.
-   - **Errors occurred (`failedCount > 0`):** Base64-encodes and attaches `theater_import_errors.csv` containing **only the failed rows and their error reasons**.
+  - **All rows succeeded (`failedCount == 0`):** Sends a summary email with **no CSV attachment**.
+  - **Errors occurred (`failedCount > 0`):** Base64-encodes and attaches `theater_import_errors.csv` containing **only the failed rows and their error reasons**.
 
 ---
 
