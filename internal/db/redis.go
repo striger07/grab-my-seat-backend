@@ -8,9 +8,7 @@ import (
 
 // redis.go takes that addr string
 //
-//	from config.go (passed in from main.go as
-//
-// config.InitRedis(cfg.RedisAddr)) and opens the actual live connection:
+//	from config.go (passed in from main.go as config.InitRedis(cfg.RedisAddr)) and opens the actual live connection:
 func InitRedis(addr string) *redis.Client {
 	//redis.NewClient(&redis.Options{ Addr: addr })
 	//  creates a Redis client configured

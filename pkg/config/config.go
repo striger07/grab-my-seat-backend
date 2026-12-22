@@ -8,15 +8,17 @@ import (
 )
 
 type Config struct {
-	Port         string
-	DatabaseURL  string
-	JWTSecret    string
-	PayUKey      string
-	PayUSalt     string
-	PayUBaseURL  string
-	FrontendURL  string
-	GoogleClient string
-	RedisAddr    string
+	Port              string
+	DatabaseURL       string
+	JWTSecret         string
+	PayUKey           string
+	PayUSalt          string
+	PayUBaseURL       string
+	FrontendURL       string
+	GoogleClient      string
+	RedisAddr         string
+	SendGridAPIKey    string
+	SendGridFromEmail string
 }
 
 // Load reads the environment variables
@@ -46,14 +48,16 @@ func Load() *Config {
 	}
 	// passed config as a reference so that we can access real value not copied value
 	return &Config{
-		Port:         port,
-		DatabaseURL:  os.Getenv("DATABASE_URL"),
-		JWTSecret:    os.Getenv("JWT_SECRET"),
-		PayUKey:      os.Getenv("TEST_KEY"),
-		PayUSalt:     os.Getenv("PAYU_SALT"),
-		PayUBaseURL:  payuURL,
-		FrontendURL:  frontendURL,
-		GoogleClient: os.Getenv("GOOGLE_CLIENT_ID"),
-		RedisAddr:    redisAddr,
+		Port:              port,
+		DatabaseURL:       os.Getenv("DATABASE_URL"),
+		JWTSecret:         os.Getenv("JWT_SECRET"),
+		PayUKey:           os.Getenv("TEST_KEY"),
+		PayUSalt:          os.Getenv("PAYU_SALT"),
+		PayUBaseURL:       payuURL,
+		FrontendURL:       frontendURL,
+		GoogleClient:      os.Getenv("GOOGLE_CLIENT_ID"),
+		RedisAddr:         redisAddr,
+		SendGridAPIKey:    os.Getenv("SENDGRID_API_KEY"),
+		SendGridFromEmail: os.Getenv("SENDGRID_FROM_EMAIL"),
 	}
 }

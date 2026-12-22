@@ -20,6 +20,10 @@ import (
 )
 
 func SetupRouter(db *pgxpool.Pool, rdb *redis.Client, cfg *config.Config) *gin.Engine {
+	//gin.default gives us two middleware attached
+	//1 logger records info about incoming http requests
+	//2 recovery if someghing unexpected happens inside your route handler
+	// causing a pamic without recovery so recovery middleware handles it
 	router := gin.Default()
 	allowedOrigins := []string{
 		"https://localhost:5173",
@@ -49,7 +53,7 @@ func SetupRouter(db *pgxpool.Pool, rdb *redis.Client, cfg *config.Config) *gin.E
 
 		user.RegisterRoutes(v1, db, cfg)
 		movie.RegisterRoutes(v1, db, cfg)
-		venue.RegisterRoutes(v1, db, cfg)
+		venue.RegisterRoutes(v1, db, rdb, cfg)
 		showtime.RegisterRoutes(v1, db, rdb, cfg)
 		booking.RegisterRoutes(v1, db, rdb, cfg)
 	}

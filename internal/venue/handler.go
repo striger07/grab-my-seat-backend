@@ -6,16 +6,18 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/redis/go-redis/v9"
 )
 
 type VenueHandler struct {
 	Service *VenueService
 }
 
-func NewVenueHandler(db *pgxpool.Pool) *VenueHandler {
-	return &VenueHandler{Service: NewVenueService(db)}
+func NewVenueHandler(db *pgxpool.Pool, rdb *redis.Client) *VenueHandler {
+	return &VenueHandler{
+		Service: NewVenueService(db, rdb),
+	}
 }
-
 func writeServiceError(c *gin.Context, err error, fallbackMessage string) {
 	var svcErr *ServiceError
 	if errors.As(err, &svcErr) {

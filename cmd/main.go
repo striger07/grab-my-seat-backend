@@ -1,11 +1,14 @@
 ﻿package main
 
 import (
+	"context"
 	"errors"
 	"log"
 	"movie-booking-backend/cmd/api"
 	"movie-booking-backend/internal/db"
+	"movie-booking-backend/internal/venue"
 	"movie-booking-backend/pkg/config"
+	"movie-booking-backend/pkg/mailer"
 
 	"github.com/golang-migrate/migrate/v4"
 	_ "github.com/golang-migrate/migrate/v4/database/postgres"
@@ -34,18 +37,29 @@ func runMigrations(databaseURL string) {
 }
 
 func main() {
+	//config loading so that we can access env variables
 	cfg := config.Load()
+	// connecting the database
 	pgPool, err := db.ConnectDB(cfg.DatabaseURL)
 	if err != nil {
 		log.Fatalf("Failed to connect to database:%v", err)
 	}
 	defer pgPool.Close()
 
+	//running migrations
 	runMigrations(cfg.DatabaseURL)
 
+	//getting redis address
 	rdb := db.InitRedis(cfg.RedisAddr)
 	defer rdb.Close()
 
+	//initializing sendgrid mailer and starting bulk theater background worker
+	m := mailer.NewMailer(cfg.SendGridAPIKey, cfg.SendGridFromEmail)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go venue.StartBulkTheaterWorker(ctx, pgPool, rdb, m)
+
+	//creating router with api setuprouter functuon
 	router := api.SetupRouter(pgPool, rdb, cfg)
 	log.Printf("server started on port %s...", cfg.Port)
 

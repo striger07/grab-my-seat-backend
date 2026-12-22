@@ -6,10 +6,11 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/redis/go-redis/v9"
 )
 
-func RegisterRoutes(v1 *gin.RouterGroup, db *pgxpool.Pool, cfg *config.Config) {
-	h := NewVenueHandler(db)
+func RegisterRoutes(v1 *gin.RouterGroup, db *pgxpool.Pool, rdb *redis.Client, cfg *config.Config) {
+	h := NewVenueHandler(db, rdb)
 
 	v1.GET("/cities", h.GetCities)
 	v1.GET("/theaters", h.GetTheaters)
@@ -24,5 +25,6 @@ func RegisterRoutes(v1 *gin.RouterGroup, db *pgxpool.Pool, cfg *config.Config) {
 		admin.PUT("/theaters/:id", h.UpdateTheater)
 		admin.DELETE("/theaters/:id", h.DeleteTheater)
 		admin.POST("/theaters/:id/screens", h.CreateScreen)
+		admin.POST("/theaters/bulk-upload", h.BulkUploadTheaters)
 	}
 }

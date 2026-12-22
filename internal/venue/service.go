@@ -10,7 +10,17 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/redis/go-redis/v9"
 )
+
+type VenueService struct {
+	DB  *pgxpool.Pool
+	RDB *redis.Client
+}
+
+func NewVenueService(db *pgxpool.Pool, rdb *redis.Client) *VenueService {
+	return &VenueService{DB: db, RDB: rdb}
+}
 
 // ServiceError maps domain/service failures to HTTP status codes for the handler.
 type ServiceError struct {
@@ -31,14 +41,6 @@ func (e *ServiceError) Error() string {
 
 func (e *ServiceError) Unwrap() error {
 	return e.Err
-}
-
-type VenueService struct {
-	DB *pgxpool.Pool
-}
-
-func NewVenueService(db *pgxpool.Pool) *VenueService {
-	return &VenueService{DB: db}
 }
 
 type TheaterListResult struct {
