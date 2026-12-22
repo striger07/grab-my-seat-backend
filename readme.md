@@ -1,11 +1,11 @@
 # Grab My Seat — Full-Stack Movie Ticket Reservation System
 
-**Grab My Seat** is a full-stack movie ticket reservation system built with a **Go (Gin)** REST & Server-Sent Events (SSE) backend, **PostgreSQL 18.7** (`pgxpool`) for ACID-compliant transactional persistence, **golang-migrate** for versioned schema & seed data migrations, **Redis** for atomic seat locking and Pub/Sub real-time broadcasting, and a **React 19 (Vite)** single-page frontend.
+**Grab My Seat** is a full-stack movie ticket reservation system built with a **Go (Gin)** REST & Server-Sent Events (SSE) backend organized in a **domain-driven vertical slice architecture**, **PostgreSQL 18.7** (`pgxpool`) for ACID-compliant transactional persistence, **golang-migrate** for versioned schema & seed data migrations, **Redis** for atomic seat locking, Pub/Sub real-time broadcasting, and asynchronous background job queueing, **SendGrid** for transactional import notifications, and a **React 19 (Vite)** single-page frontend.
 
 ## Table of Contents
 
 1. [Complete Technology Stack](#1-complete-technology-stack)
-2. [System Architecture & Diagrams (ER, Class, UML)](#2-system-architecture--diagrams-er-class-uml)
+2. [System Architecture & Diagrams (ER, Class, User, User Flow, UML Sequence)](#2-system-architecture--diagrams-er-class-user-user-flow-uml-sequence)
 3. [PostgreSQL Database Schema, Indexes & Migrations](#3-postgresql-database-schema-indexes--migrations)
 4. [End-to-End System Flows](#4-end-to-end-system-flows)
 5. [Complete Feature Inventory](#5-complete-feature-inventory)
@@ -20,18 +20,21 @@
 ### Backend (`movie-booking-backend`)
 
 - **Language & Web Framework:** Go `1.27.3` with **Gin** (`github.com/gin-gonic/gin v1.12.0`) and **Gin CORS** (`github.com/gin-contrib/cors v1.7.11`)
+- **Architecture:** Domain-Driven Vertical Slice Architecture (`booking`, `movie`, `showtime`, `user`, `venue`), each split cleanly into `handler.go` (thin HTTP transport), `service.go` (business logic & `ServiceError` mapping), `store.go` (PostgreSQL/Redis data access), `model.go` (structs & DTOs), and `routes.go` (plus `bulk.go` in `venue` for async CSV ingestion)
 - **Primary Database:** **PostgreSQL 18.7** accessed via **pgx/v5** connection pooling (`github.com/jackc/pgx/v5/pgxpool v5.13.0`)
 - **Database Migrations:** **golang-migrate** (`github.com/golang-migrate/migrate/v4`) with PostgreSQL and `file://` source drivers for automated, versioned schema and seed data execution on server startup
-- **In-Memory Store & Real-Time Broker:** **Redis** via **go-redis/v9** (`github.com/redis/go-redis/v9 v9.24.0`) used for:
+- **In-Memory Store, Queue & Real-Time Broker:** **Redis** via **go-redis/v9** (`github.com/redis/go-redis/v9 v9.24.0`) used for:
   - Atomic 10-minute seat locking (`SET NX EX`)
   - Temporary pending checkout session caching (`pending_booking:<id>`)
   - Live seat state overlay (`MGET`)
   - Real-time event broadcasting (`PUBLISH` / `SUBSCRIBE` on `showtime:<id>`)
+  - Asynchronous bulk theater import queueing (`LPUSH` / `BRPOP` on `queue:bulk_theaters`)
+- **Email & Notifications:** **SendGrid** (`github.com/sendgrid/sendgrid-go`) for sending bulk theater import summaries with conditional base64-encoded CSV error attachments (`theater_import_errors.csv`)
 - **Authentication & Security:**
   - **JWT** (`github.com/golang-jwt/jwt/v5 v5.3.1`, HS256 signed tokens with 7-day expiry)
   - **Password Hashing:** `golang.org/x/crypto/bcrypt`
   - **Google OAuth 2.0 Verification:** `google.golang.org/api/idtoken` for server-side validation of Google Identity Services tokens
-- **Configuration:** `github.com/joho/godotenv v1.5.1` (with PayU payment configuration keys `TEST_KEY`, `PAYU_SALT`, `PAYU_BASE_URL` supported in `config.go`)
+- **Configuration:** `github.com/joho/godotenv v1.5.1` (with PayU payment configuration keys `TEST_KEY`, `PAYU_SALT`, `PAYU_BASE_URL` and SendGrid keys `SENDGRID_API_KEY`, `SENDGRID_FROM_EMAIL` supported in `pkg/config`)
 
 ### Frontend (`movie-booking-frontend`)
 
@@ -45,7 +48,7 @@
 
 ---
 
-## 2. System Architecture & Diagrams (ER, Class, UML)
+## 2. System Architecture & Diagrams (ER, Class, User, User Flow, UML Sequence)
 
 > **Note:** All diagrams below use **Mermaid** syntax, which renders automatically on GitHub, GitLab, Notion, VS Code, or at [mermaid.live](https://mermaid.live).
 
@@ -129,7 +132,7 @@ erDiagram
         varchar section_tag
         date release_date
         timestamptz created_at
-        int user_ratings
+        numeric user_ratings
         boolean is_featured
     }
 
@@ -186,13 +189,27 @@ erDiagram
         timestamptz created_at
     }
 
+    BULK_JOBS {
+        uuid id PK
+        varchar job_type
+        varchar admin_email
+        varchar status
+        int total_rows
+        int success_count
+        int failed_count
+        jsonb payload
+        jsonb error_report
+        timestamptz created_at
+        timestamptz completed_at
+    }
+
     SCHEMA_MIGRATIONS {
         bigint version PK
         boolean dirty
     }
 ```
 
-### 2.2 Class Diagram (Backend Domain Models, Controllers & Data Layer)
+### 2.2 Class Diagram (Vertical Slice Handlers, Services, Mailer & Domain Models)
 
 ```mermaid
 classDiagram
@@ -206,201 +223,240 @@ classDiagram
         +string FrontendURL
         +string GoogleClient
         +string RedisAddr
+        +string SendGridAPIKey
+        +string SendGridFromEmail
         +LoadConfig() Config
     }
 
-    class MigrationRunner {
-        +runMigrations(databaseURL string)
+    class ServiceError {
+        +int Status
+        +string Message
+        +error Err
+        +Error() string
+        +Unwrap() error
     }
 
-    class User {
-        +string ID
-        +string FullName
-        +string Email
-        +string PasswordHash
-        +string GoogleID
-        +string AvatarURL
-        +string AuthProvider
-        +string Role
-        +time.Time CreatedAt
-        +time.Time UpdatedAt
+    class Mailer {
+        -string apiKey
+        -string fromEmail
+        -string fromName
+        +NewMailer(apiKey, fromEmail) *Mailer
+        +SendBulkJobNotification(toEmail, summary) error
     }
 
-    class Movie {
-        +string ID
-        +string Title
-        +string Description
-        +string Certificate
-        +string PosterURL
-        +float64 Rating
-        +int DurationMins
-        +[]string Genres
-        +[]string Languages
-        +[]string Formats
-        +string SectionTag
-        +string ReleaseDate
-        +time.Time CreatedAt
-        +int UserRatings
-        +bool IsFeatured
-    }
-
-    class MovieReview {
-        +string ID
-        +string UserID
-        +string MovieID
-        +string UserName
-        +string AvatarURL
-        +int Rating
-        +string ReviewText
-        +time.Time CreatedAt
-        +time.Time UpdatedAt
-    }
-
-    class City {
-        +int ID
-        +string Name
-        +string State
-        +string IconURL
-        +bool IsPopular
-    }
-
-    class Theater {
-        +string ID
-        +int CityID
-        +string CityName
-        +string Name
-        +string Address
-        +string LogoURL
-        +string Status
-        +time.Time CreatedAt
-    }
-
-    class Screen {
-        +string ID
-        +string TheaterID
-        +string Name
-        +int TotalSeats
-    }
-
-    class Seat {
-        +string ID
-        +string ScreenID
-        +string RowLabel
-        +int SeatNumber
-        +string SeatType
-    }
-
-    class ShowTime {
-        +string ID
-        +string MovieID
-        +string ScreenID
-        +time.Time StartTime
-        +time.Time EndTime
-        +string Language
-        +string Format
-        +float64 Price
-        +map TierPrices
-        +string Status
-    }
-
-    class ShowtimeSeatView {
-        +string ShowtimeSeatID
-        +string SeatID
-        +string RowLabel
-        +int SeatNumber
-        +string SeatType
-        +string Status
-        +float64 Price
-    }
-
-    class Booking {
-        +string ID
-        +string UserID
-        +string ShowtimeID
-        +float64 TotalAmount
-        +string Status
-        +string PaymentMethod
-        +string PaymentRef
-        +time.Time CreatedAt
-    }
-
-    class AuthController {
-        -pgxpool.Pool DB
-        -string JWTSecret
-        -string GoogleClient
+    class UserHandler {
+        -UserService Service
         +Register(c *gin.Context)
         +Login(c *gin.Context)
         +GoogleLogin(c *gin.Context)
         +GetMe(c *gin.Context)
         +UpdateMe(c *gin.Context)
-        -generateJWT(userID, role string) string
     }
 
-    class MovieController {
+    class UserService {
         -pgxpool.Pool DB
+        -string JWTSecret
+        -string GoogleClient
+        +Register(ctx, req) (*AuthResult, error)
+        +Login(ctx, req) (*AuthResult, error)
+        +GoogleLogin(ctx, idToken) (*AuthResult, error)
+        +GetMe(ctx, userID) (*User, error)
+        +UpdateMe(ctx, userID, req) (*User, error)
+    }
+
+    class MovieHandler {
+        -MovieService Service
         +GetMovies(c *gin.Context)
-        +GetMoviesbyID(c *gin.Context)
+        +GetMovieByID(c *gin.Context)
         +CreateMovie(c *gin.Context)
         +UpdateMovie(c *gin.Context)
         +DeleteMovie(c *gin.Context)
+        +SetFeaturedMovie(c *gin.Context)
         +GetMovieReviews(c *gin.Context)
         +SubmitMovieReview(c *gin.Context)
     }
 
-    class VenueController {
+    class MovieService {
         -pgxpool.Pool DB
+        +GetMovies(ctx, section, language, genre, search, sortBy, limitStr, pageStr) (*MovieListResult, error)
+        +GetMovieByID(ctx, id) (*Movie, error)
+        +CreateMovie(ctx, req) (*Movie, error)
+        +UpdateMovie(ctx, id, req) (*Movie, error)
+        +DeleteMovie(ctx, id) error
+        +SetFeaturedMovie(ctx, id) error
+        +UpsertMovieReview(ctx, userID, movieID, rating, text) (float64, error)
+    }
+
+    class VenueHandler {
+        -VenueService Service
         +GetCities(c *gin.Context)
         +CreateCity(c *gin.Context)
         +GetTheaters(c *gin.Context)
         +CreateTheater(c *gin.Context)
         +UpdateTheater(c *gin.Context)
         +DeleteTheater(c *gin.Context)
+        +BulkUploadTheaters(c *gin.Context)
         +GetScreens(c *gin.Context)
         +CreateScreen(c *gin.Context)
     }
 
-    class ShowtimeController {
+    class VenueService {
         -pgxpool.Pool DB
         -redis.Client RDB
+        +GetCities(ctx) ([]City, error)
+        +CreateCity(ctx, req) (*City, error)
+        +GetTheaters(ctx, cityID) ([]Theater, error)
+        +CreateTheater(ctx, req) (*Theater, error)
+        +UpdateTheater(ctx, id, req) (*Theater, error)
+        +DeleteTheater(ctx, id) error
+        +GetScreens(ctx, theaterID) ([]Screen, error)
+        +CreateScreenWithSeats(ctx, theaterID, req) (*Screen, error)
+    }
+
+    class ShowtimeHandler {
+        -ShowtimeService Service
         +CreateShowtime(c *gin.Context)
+        +UpdateShowtime(c *gin.Context)
         +GetShowtimesbyMovie(c *gin.Context)
         +GetShowtimeSeats(c *gin.Context)
         +StreamSeats(c *gin.Context)
         +DeleteShowtime(c *gin.Context)
     }
 
-    class BookingController {
+    class ShowtimeService {
         -pgxpool.Pool DB
         -redis.Client RDB
+        +CreateShowtime(ctx, req) (*ShowTime, error)
+        +UpdateShowtime(ctx, showtimeID, req) (*ShowTime, error)
+        +GetShowtimesbyMovie(ctx, movieID, rawCityID, rawDate, rawIncludePast) ([]ShowtimeWithVenue, error)
+        +GetShowtimeSeats(ctx, showtimeID) (*ShowtimeWithVenue, []ShowtimeSeatView, error)
+        +SubscribeSeats(ctx, showtimeID) *redis.PubSub
+        +DeleteShowtime(ctx, showtimeID) error
+    }
+
+    class BookingHandler {
+        -BookingService Service
         +LockSeats(c *gin.Context)
         +ConfirmBooking(c *gin.Context)
         +GetMyBookings(c *gin.Context)
         +CancelBooking(c *gin.Context)
         +ReleaseBooking(c *gin.Context)
-        -publishSeatUpdate(showtimeID string, seatIDs []string, status string)
+        +VerifyTicket(c *gin.Context)
     }
 
-    Config --> MigrationRunner : provides DatabaseURL
-    AuthController --> User : manages
-    MovieController --> Movie : manages
-    MovieController --> MovieReview : manages
-    VenueController --> City : manages
-    VenueController --> Theater : manages
-    VenueController --> Screen : creates
-    Screen "1" *-- "many" Seat : generates
-    ShowtimeController --> ShowTime : manages
-    ShowtimeController --> ShowtimeSeatView : serves
-    BookingController --> Booking : manages
-    BookingController --> ShowtimeSeatView : locks & updates
+    class BookingService {
+        -pgxpool.Pool DB
+        -redis.Client RDB
+        +LockSeats(ctx, userID, rawShowtimeID, rawSeatIDs) (*Booking, error)
+        +ConfirmBooking(ctx, userID, bookingID, rawPaymentMethod, rawPaymentRef) (*Booking, error)
+        +GetMyBookings(ctx, userID) ([]UserBookingView, error)
+        +CancelBooking(ctx, bookingID, userID) error
+        +ReleaseBooking(ctx, bookingID, userID) (string, error)
+        +VerifyTicket(ctx, ref) (*VerifiedTicket, error)
+        -publishSeatUpdate(ctx, showtimeID, seatIDs, status, lockedUntil)
+    }
+
+    UserHandler --> UserService : delegates to
+    MovieHandler --> MovieService : delegates to
+    VenueHandler --> VenueService : delegates to
+    VenueHandler ..> Mailer : worker uses
+    ShowtimeHandler --> ShowtimeService : delegates to
+    BookingHandler --> BookingService : delegates to
+
+    UserService ..> ServiceError : returns
+    MovieService ..> ServiceError : returns
+    VenueService ..> ServiceError : returns
+    ShowtimeService ..> ServiceError : returns
+    BookingService ..> ServiceError : returns
 ```
 
-### 2.3 UML Sequence Diagram — Real-Time Seat Locking, SSE Broadcasting & Checkout Flow
+### 2.3 User Diagram (Actors & Capabilities)
+
+```mermaid
+flowchart LR
+    Guest([Guest User])
+    AuthUser([Authenticated User])
+    Admin([Admin User])
+
+    subgraph Discovery["Discovery & Catalog"]
+        UC1(Browse Movies & Carousels)
+        UC2(Filter by City, Language, Genre & Search)
+        UC3(View Movie Details & Reviews)
+        UC4(View Theatres & Showtime Slots)
+        UC5(View Live Seat Map via SSE)
+    end
+
+    subgraph Account["Account & Profile"]
+        UC6(Register / Login via Email or Google)
+        UC7(Edit Profile & Avatar)
+        UC8(Submit / Update Movie Review)
+    end
+
+    subgraph BookingFlow["Seat Locking & Ticketing"]
+        UC9(Lock Seats for 10 min via Redis SETNX)
+        UC10(Complete Payment & Confirm Booking)
+        UC11(Release Pending Locks on Abandon)
+        UC12(View Booking History & Ticket)
+        UC13(Cancel Upcoming Booking)
+        UC14(Verify Ticket by Reference / ID)
+    end
+
+    subgraph AdminOps["Admin Management"]
+        UC15(CRUD Movies & Set Featured Movie)
+        UC16(Create Cities & CRUD Theatres)
+        UC17(Bulk Upload Theatres via CSV & Email Reports)
+        UC18(Create Screens with Tiered Seat Grids)
+        UC19(Schedule, Update & Delete Showtimes)
+    end
+
+    Guest --> UC1 & UC2 & UC3 & UC4 & UC5 & UC6 & UC14
+    AuthUser --> Discovery
+    AuthUser --> UC7 & UC8 & UC9 & UC10 & UC11 & UC12 & UC13 & UC14
+    Admin --> Discovery
+    Admin --> AdminOps
+```
+
+### 2.4 User Flow Diagram (End-to-End Ticket Booking Journey)
+
+```mermaid
+flowchart TD
+    Start([Open Grab My Seat]) --> CitySelect[Select City in Navbar]
+    CitySelect --> Home[Browse Home Carousels / Movies List]
+    Home --> Details[Open Movie Details Page]
+    Details --> ReviewCheck{Want to review?}
+    ReviewCheck -->|Yes, Logged In| PostReview[Submit 1–5 Star Review] --> Details
+    ReviewCheck -->|No| Showtimes[Click Book Tickets → Select Date, Language & Time Slot]
+
+    Showtimes --> SeatMap[Open Seat Selection Page]
+    SeatMap --> SSE[Subscribe to Live SSE Updates]
+    SeatMap --> PickSeats[Select up to 10 Available Seats]
+    PickSeats --> AuthCheck{Logged In?}
+    AuthCheck -->|No| AuthModal[Login / Register / Google OAuth] --> LockAPI
+    AuthCheck -->|Yes| LockAPI[POST /bookings/lock]
+
+    LockAPI --> LockOK{All Seats Acquired?}
+    LockOK -->|No: 409 Conflict| SeatTaken[Rollback Partial Locks & Refresh Map] --> SeatMap
+    LockOK -->|Yes: 201 Created| Checkout[Checkout Page with 10-Min Countdown]
+
+    Checkout --> Decision{User Action}
+    Decision -->|Abandon / Back| Release[POST /bookings/:id/release] --> Freed([Seats Freed Immediately via SSE])
+    Decision -->|Timer Expires| Expired([Redis TTL Expires & Frees Seats])
+    Decision -->|Pay & Confirm| ConfirmAPI[POST /bookings/:id/confirm]
+
+    ConfirmAPI --> Confirmed[Booking Saved in PostgreSQL + Seats Marked BOOKED]
+    Confirmed --> History[My Bookings & Perforated Ticket Modal]
+    History --> CancelCheck{Cancel Upcoming?}
+    CancelCheck -->|Yes| CancelAPI[POST /bookings/:id/cancel] --> CancelDone([Status CANCELLED & Seats Released via SSE])
+    CancelCheck -->|No| Enjoy([Attend Movie!])
+```
+
+### 2.5 UML Sequence Diagram — Real-Time Seat Locking, SSE Broadcasting & Checkout Flow
 
 ```mermaid
 sequenceDiagram
     actor UserA as User A (Browser)
     actor UserB as User B (Live Viewer)
-    participant Gin as Go Gin API
+    participant Gin as Go Gin API (Handler → Service)
     participant Redis as Redis (Locks & Pub/Sub)
     participant PG as PostgreSQL (pgxpool)
 
@@ -421,10 +477,10 @@ sequenceDiagram
 
     alt Any seat already locked
         Gin->>Redis: DEL any partial locks acquired in this request
-        Gin-->>UserA: 409 Conflict ("One or more seats already locked")
+        Gin-->>UserA: 409 Conflict ("One or more selected seats are no longer available")
     else All locks acquired
         Gin->>Redis: SET pending_booking:<booking_id> JSON EX 600
-        Gin->>Redis: PUBLISH showtime:<id> {status: "LOCKED", seat_ids}
+        Gin->>Redis: PUBLISH showtime:<id> {status: "LOCKED", seat_ids, locked_until}
         Redis-->>Gin: Pub/Sub message delivered
         Gin-->>UserB: SSE event: seat-update (Seats turn grey)
         Gin-->>UserA: 201 Created {booking_id, locked_until, total_amount}
@@ -435,7 +491,7 @@ sequenceDiagram
     Gin->>Redis: GET pending_booking:<id> & verify seat_lock ownership
     Gin->>PG: BEGIN TRANSACTION
     Gin->>PG: INSERT INTO bookings (status = 'CONFIRMED')
-    Gin->>PG: UPDATE showtime_seats SET status = 'BOOKED', booking_id = :id
+    Gin->>PG: UPDATE showtime_seats SET status = 'BOOKED', booking_id = :id WHERE status = 'AVAILABLE'
     Gin->>PG: COMMIT
     Gin->>Redis: DEL seat_lock:* & pending_booking:<id>
     Gin->>Redis: PUBLISH showtime:<id> {status: "BOOKED", seat_ids}
@@ -458,16 +514,17 @@ The database runs on **PostgreSQL 18.7** using `gen_random_uuid()` primary keys 
 | **`theaters`** | `id` (`uuid`) | `city_id`, `name`, `address`, `logo_url`, `status` (`'ACTIVE'`), `created_at` | `city_id` → `cities(id)` `ON DELETE CASCADE` |
 | **`screens`** | `id` (`uuid`) | `theater_id`, `name`, `total_seats` | `theater_id` → `theaters(id)` `ON DELETE CASCADE` |
 | **`seats`** | `id` (`uuid`) | `screen_id`, `row_label`, `seat_number`, `seat_type` (`'REGULAR'`), `UNIQUE(screen_id, row_label, seat_number)` | `screen_id` → `screens(id)` `ON DELETE CASCADE` |
-| **`movies`** | `id` (`uuid`) | `title`, `description`, `certificate`, `poster_url`, `rating` (`numeric(3,1)`), `duration_mins`, `genres` (`text[]`), `languages` (`text[]`), `formats` (`text[]`), `section_tag`, `release_date`, `user_ratings` (`int`), `is_featured` (`false`) | — |
+| **`movies`** | `id` (`uuid`) | `title`, `description`, `certificate`, `poster_url`, `rating` (`numeric(3,1)`), `duration_mins`, `genres` (`text[]`), `languages` (`text[]`), `formats` (`text[]`), `section_tag`, `release_date`, `user_ratings` (`numeric`), `is_featured` (`false`) | — |
 | **`movie_ratings`** | `id` (`uuid`) | `user_id`, `movie_id`, `rating` (`CHECK 1..10`), `UNIQUE(user_id, movie_id)` | `user_id` → `users(id)`, `movie_id` → `movies(id)` `ON DELETE CASCADE` |
 | **`movie_reviews`** | `id` (`uuid`) | `user_id`, `movie_id`, `rating` (`CHECK 1..5`), `review_text`, `UNIQUE(user_id, movie_id)` | `user_id` → `users(id)`, `movie_id` → `movies(id)` `ON DELETE CASCADE` |
 | **`showtimes`** | `id` (`uuid`) | `movie_id`, `screen_id`, `start_time`, `end_time`, `language`, `format`, `price` (`numeric(10,2)`), `tier_prices` (`jsonb`), `status` (`'ACTIVE'`), `EXCLUDE USING gist` (`no_overlapping_screen_showtimes`) | `movie_id` → `movies(id)`, `screen_id` → `screens(id)` `ON DELETE CASCADE` |
 | **`showtime_seats`** | `id` (`uuid`) | `showtime_id`, `seat_id`, `booking_id`, `status` (`'AVAILABLE'`), `locked_by`, `locked_until`, `UNIQUE(showtime_id, seat_id)` | `showtime_id` → `showtimes(id)` `CASCADE`; `seat_id` → `seats(id)` `CASCADE`; `booking_id` → `bookings(id)` `SET NULL`; `locked_by` → `users(id)` `SET NULL` |
 | **`bookings`** | `id` (`uuid`) | `user_id`, `showtime_id`, `total_amount` (`numeric(10,2)`), `status` (`'PENDING'`), `payment_method`, `payment_ref`, `created_at` | `user_id` → `users(id)`; `showtime_id` → `showtimes(id)` `ON DELETE CASCADE` |
+| **`bulk_jobs`** | `id` (`uuid`) | `job_type`, `admin_email`, `status` (`'PENDING'`), `total_rows`, `success_count`, `failed_count`, `payload` (`jsonb`), `error_report` (`jsonb`), `created_at`, `completed_at` | — |
 | **`schema_migrations`** | `version` (`bigint`) | `dirty` (`boolean`) — automatically managed by `golang-migrate` | — |
 
 ### 3.2 Performance Indexes & Exclusion Constraints
-- `idx_movies_section` on `movies(section_tag)` — accelerates home-page carousel segmentation (`latest`, `now_showing`, `trending`).
+- `idx_movies_section` on `movies(section_tag)` — accelerates home-page carousel segmentation (`latest`, `now_showing`, `trending`, `upcoming`).
 - `idx_showtimes_movie_time` on `showtimes(movie_id, start_time)` — speeds up chronological showtime queries per movie.
 - `idx_showtime_seats_status` on `showtime_seats(showtime_id, status)` — optimizes seat-availability lookups and validation during lock creation.
 - `idx_theaters_unique_city_address` (UNIQUE) on `theaters(city_id, lower(TRIM(address)))` — prevents duplicate theatre addresses within the same city.
@@ -475,20 +532,10 @@ The database runs on **PostgreSQL 18.7** using `gen_random_uuid()` primary keys 
 
 ### 3.3 Automated Database Migrations (`golang-migrate`)
 
-Schema creation and seed data are version-controlled inside `migrations/` and executed automatically on startup by `runMigrations(cfg.DatabaseURL)` in `main.go` before the Gin server starts listening:
+Schema creation and seed data are version-controlled inside `migrations/` and executed automatically on startup by `cmd/main.go` before the Gin server starts listening:
 
-- **`000001_init_schema.up.sql` / `.down.sql`** — Creates (or drops) the `btree_gist` extension, `cities_id_seq` sequence, all 11 application tables, primary keys, unique constraints, indexes, and foreign keys. Role-specific (`OWNER TO` / `GRANT`) and `psql` meta-commands (`\restrict` / `\unrestrict`) are stripped so the migration runs cleanly on any environment.
-- **`000002_seed_data.up.sql` / `.down.sql`** — Seeds (or truncates via `TRUNCATE ... RESTART IDENTITY CASCADE`) sample cities, theaters, screens, seats, movies, showtimes, users, bookings, and reviews. Exported as plain-text SQL with **Use Column Inserts** (`INSERT INTO ... VALUES (...);`) in parent-before-child foreign-key order (compatible with `golang-migrate`'s PostgreSQL driver, which does not support `COPY ... FROM stdin;`).
-
-> **Existing Production Databases (e.g., Render):** If a database already contains the 11 tables and seed data, run this once so `golang-migrate` skips re-running versions `1` and `2`:
-> ```sql
-> CREATE TABLE IF NOT EXISTS schema_migrations (
->     version bigint NOT NULL PRIMARY KEY,
->     dirty boolean NOT NULL
-> );
-> INSERT INTO schema_migrations (version, dirty) VALUES (2, false)
-> ON CONFLICT (version) DO NOTHING;
-> ```
+- **`000001_init_schema.up.sql` / `.down.sql`** — Creates (or drops) the `btree_gist` extension, `cities_id_seq` sequence, all 12 application tables, primary keys, unique constraints, indexes, and foreign keys.
+- **`000002_seed_data.up.sql` / `.down.sql`** — Seeds (or truncates via `TRUNCATE ... RESTART IDENTITY CASCADE`) sample cities, theaters, screens, seats, movies, showtimes, users, bookings, and reviews using `INSERT INTO ... VALUES (...);`.
 
 ---
 
@@ -496,34 +543,46 @@ Schema creation and seed data are version-controlled inside `migrations/` and ex
 
 ### A. User Discovery & Showtime Browsing Flow
 
-1. **City Context Initialization (`CityContext.jsx`):** On app boot, the frontend fetches `GET /api/v1/cities` and persists the user's selected city (`id`, `name`, `state`, `icon_url`) in `localStorage` (defaulting to the first available city).
-2. **Movie Catalog (`Home.jsx` & `MoviesList.jsx`):** Fetches `GET /api/v1/movies` and segments movies by `section_tag` (`latest`, `now_showing`, `trending`, `upcoming`) while supporting client-side search and `languages` / `genres` array filtering.
-3. **Movie Details & Reviews (`MovieDetails.jsx`):** Fetches movie metadata (`GET /movies/:id`), related movies, and user reviews (`GET /movies/:id/reviews`). Authenticated users can submit or update a 1–5 star review (`POST /movies/:id/reviews`), which upserts into `movie_reviews` and recalculates `movies.rating` and `movies.user_ratings` inside a PostgreSQL transaction.
-4. **Theatre & Slot Filtering (`TheatreSelection.jsx`):** Queries `GET /movies/:id/showtimes?city_id=<id>`, groups active future showtimes by date and theatre, and filters by `language`, `format`, and time-of-day window (Morning, Afternoon, Evening).
+1. **City Context Initialization (`CityContext.jsx`):** Fetches `GET /api/v1/cities` and persists the selected city in `localStorage`.
+2. **Movie Catalog (`Home.jsx` & `MoviesList.jsx`):** Calls `GET /api/v1/movies` with optional `section`, `language`, `genre`, `search`, `sort_by`, `limit`, and `page` query parameters for carousels and paginated browsing.
+3. **Movie Details & Reviews (`MovieDetails.jsx`):** Fetches movie metadata, related movies, and user reviews. Authenticated users can submit/update a 1–5 star review (`POST /movies/:id/reviews`), which upserts into `movie_reviews` and recalculates `movies.user_ratings` inside a PostgreSQL transaction.
+4. **Theatre & Slot Filtering (`TheatreSelection.jsx`):** Queries `GET /movies/:id/showtimes?city_id=<id>&date=<YYYY-MM-DD>`, groups active future showtimes by date and theatre, and filters by `language`, `format`, and time-of-day window.
 
 ### B. Real-Time Seat Selection & Atomic Locking Flow
 
-1. **Initial Seat Map Load:** Navigating to `/showtimes/:id/seats` triggers `GET /api/v1/showtimes/:id/seats`. The backend queries permanent seat records (`AVAILABLE` or `BOOKED`) from PostgreSQL `showtime_seats` joined with `seats`, then runs a single Redis `MGET` across `seat_lock:<showtime_id>:<showtime_seat_id>` keys to overlay temporary `LOCKED` statuses in memory.
-2. **Live SSE Subscription:** Simultaneously, `SeatSelection.jsx` opens an `EventSource` connection to `GET /api/v1/showtimes/:id/stream`. The Gin controller subscribes to Redis Pub/Sub channel `showtime:<id>` and streams `seat-update` events (with a 25-second `: ping` heartbeat to keep proxies alive).
+1. **Initial Seat Map Load:** `GET /api/v1/showtimes/:id/seats` merges permanent PostgreSQL seat statuses (`AVAILABLE` / `BOOKED`) with live Redis locks (`MGET seat_lock:<showtime_id>:<seat_id>...`).
+2. **Live SSE Subscription:** `SeatSelection.jsx` opens an `EventSource` to `GET /api/v1/showtimes/:id/stream` subscribed to Redis Pub/Sub channel `showtime:<id>` (25-second `: ping` heartbeat).
 3. **Atomic Lock Acquisition (`POST /api/v1/bookings/lock`):**
-  - Validates the user's JWT via `AuthRequired` middleware and checks for duplicate seat IDs.
-  - Verifies in PostgreSQL that the showtime is `ACTIVE`, in the future, and all selected seats are `AVAILABLE`, calculating `total_amount` server-side to prevent price tampering.
-  - Loops through each requested seat and executes `rdb.SetNX(ctx, "seat_lock:<showtime_id>:<seat_id>", userID, 10*time.Minute)`. If *any* seat is already locked (`!acquired`), it immediately rolls back (`DEL`) all locks acquired in that request and returns `HTTP 409 Conflict`.
-  - Generates a UUID in Go and stores the temporary session in Redis under `pending_booking:<booking_id>` with a 10-minute TTL—**without writing anything to PostgreSQL yet**.
-  - Publishes `{"status": "LOCKED", "locked_until": ...}` to Redis Pub/Sub so all other open browsers immediately turn those seats grey.
+   - Validates JWT and deduplicates requested seat IDs.
+   - Verifies showtime is `ACTIVE` and in the future (`start_time > NOW()`), calculates total using `resolveTierPrice`.
+   - Locks each seat with `SETNX` (10-minute TTL); rolls back all partial locks on Redis error or `409 Conflict`.
+   - Stores `pending_booking:<booking_id>` in Redis (zero PostgreSQL writes) and broadcasts `LOCKED` over Pub/Sub.
 
 ### C. Checkout, Payment & Persistence Flow
 
-1. **Countdown & Navigation Guard (`Checkout.jsx`):** Displays a live 10-minute countdown derived from `locked_until`. Intercepts browser Back (`popstate`) and link clicks with a "Cancel Transaction?" modal; confirming calls `POST /api/v1/bookings/:id/release` to delete the user's Redis locks and broadcast `AVAILABLE` over SSE.
+1. **Countdown & Navigation Guard (`Checkout.jsx`):** Live 10-minute countdown derived from `locked_until`. Leaving mid-checkout calls `POST /api/v1/bookings/:id/release` to immediately delete Redis locks and broadcast `AVAILABLE`.
 2. **Payment & Atomic Confirmation (`POST /api/v1/bookings/:id/confirm`):**
-  - Verifies `pending_booking:<id>` exists in Redis, belongs to `userID`, and every `seat_lock:<showtime_id>:<seat_id>` key is still owned by `userID`.
-  - Opens a PostgreSQL transaction (`db.Begin`), inserts the confirmed row into `bookings` (`status = 'CONFIRMED'`, storing `payment_method` and `payment_ref`), updates `showtime_seats` (`status = 'BOOKED'`, `booking_id = <id>`), and commits.
-  - Deletes the temporary Redis lock and pending booking keys, then publishes `{"status": "BOOKED"}` via Redis Pub/Sub.
+   - Verifies `pending_booking:<id>` and every `seat_lock` key still belong to `userID`.
+   - Runs `InsertConfirmedBookingTx` in PostgreSQL to insert `bookings` (`CONFIRMED`) and update `showtime_seats` (`BOOKED`) where `status = 'AVAILABLE'`.
+   - Deletes temporary Redis keys and broadcasts `BOOKED` over Pub/Sub.
 
 ### D. Booking History, Cancellation & Admin Operations Flow
 
-- **Ticket Viewing & Cancellation (`MyBookings.jsx`):** `GET /api/v1/bookings/me` joins 7 tables (`bookings`, `showtimes`, `movies`, `screens`, `theaters`, `showtime_seats`, `seats`) using `LEFT JOIN` and `STRING_AGG` so cancelled tickets remain visible in history. Cancelling an upcoming booking (`POST /api/v1/bookings/:id/cancel`) updates `bookings.status = 'CANCELLED'`, resets `showtime_seats` back to `AVAILABLE`, and broadcasts the freed seats via SSE.
-- **Admin Dashboard (`AdminDashboard.jsx`):** Protected by `AdminRequired` middleware (`role == "admin"`), enabling CRUD for Movies, Cities, and Theatres, automated Screen + Seat Grid generation (assigning `REGULAR`, `PRIME`, and `RECLINER` `seat_type` values by row index), and multi-slot Showtime scheduling.
+- **Ticket Viewing & Cancellation (`MyBookings.jsx`):** `GET /api/v1/bookings/me` joins **8 tables** (`bookings`, `showtimes`, `movies`, `screens`, `theaters`, `cities`, `showtime_seats`, `seats`) using `LEFT JOIN` on seat tables so cancelled bookings stay visible in history. Cancelling an upcoming booking (`POST /api/v1/bookings/:id/cancel`) resets `showtime_seats` to `AVAILABLE` and broadcasts the freed seats via SSE.
+- **Public Ticket Verification:** `GET /api/v1/bookings/verify/:ref` resolves a booking by `payment_ref` or booking UUID.
+- **Admin Dashboard (`AdminDashboard.jsx`):** Protected by `AdminRequired`, enabling CRUD for Movies (plus featuring a single hero movie via `PATCH /movies/:id/featured`), Cities, Theatres, tiered Screen + Seat Grid generation, and multi-slot Showtime scheduling/updating/deletion.
+
+### E. Bulk Theater CSV Upload & Async Worker Flow
+
+1. **Frontend Submission (`AdminDashboard.jsx`):** Admin clicks **`+ Bulk Upload CSV`**, selects a `.csv` file (`city_id,name,address,logo_url`), enters a notification email, and submits `multipart/form-data` to `POST /api/v1/theaters/bulk-upload`.
+2. **Validation & Queueing (`BulkUploadTheaters` in `internal/venue/bulk.go`):** Validates the email and CSV format, stores the parsed rows in PostgreSQL `bulk_jobs` (`status = 'PENDING'`), pushes `jobID` onto Redis list `queue:bulk_theaters` via `LPUSH`, and immediately returns **`202 Accepted`**.
+3. **Background Processing (`StartBulkTheaterWorker` / `processBulkTheaterJob`):** A goroutine launched in `cmd/main.go` blocks on `BRPOP queue:bulk_theaters`, claims each job (`PROCESSING`), and inserts rows into `theaters`:
+   - Missing or blank `logo_url` values are converted to `NULL` via `NULLIF($4, '')` and fall back to a dark circular acronym badge on the frontend.
+   - Failed rows are translated into readable messages (`23505` duplicate theater, `23503` invalid `city_id`) and written to an in-memory CSV buffer.
+   - Updates `bulk_jobs` with `status` (`COMPLETED`, `COMPLETED_WITH_ERRORS`, or `FAILED`), counts, `error_report`, and `completed_at`.
+4. **SendGrid Notification (`pkg/mailer/mailer.go`):** Always emails the summary to `admin_email`:
+   - **All rows succeeded (`failedCount == 0`):** Sends a summary email with **no CSV attachment**.
+   - **Errors occurred (`failedCount > 0`):** Base64-encodes and attaches `theater_import_errors.csv` containing **only the failed rows and their error reasons**.
 
 ---
 
@@ -531,12 +590,12 @@ Schema creation and seed data are version-controlled inside `migrations/` and ex
 
 | Module | Features Implemented |
 | :--- | :--- |
-| **Database & Migrations** | 11 normalized PostgreSQL tables, `btree_gist` non-overlapping showtime exclusion constraint, automated startup migrations & seed data loading via `golang-migrate` (`up` / `down` SQL pairs). |
-| **Authentication & Profiles** | Email/password registration (`bcrypt`), email login, Google One-Tap / OAuth Sign-In (`idtoken.Validate` + PostgreSQL `ON CONFLICT (email)` upsert), 7-day HS256 JWT issuance, `AuthRequired` & `AdminRequired` middlewares, profile viewing & editing (`full_name`, `avatar_url`). |
-| **Movie Catalog & Reviews** | Home hero banner, live search bar, categorized carousels (`latest`, `now_showing`, `trending`), `/movies` filterable catalog (`languages`, `genres`, `formats`), movie details page, authenticated 1–5 star rating & text review upsert (`movie_reviews`) with automatic `movies.rating` & `user_ratings` recalculation. |
-| **Venues & Showtimes** | Multi-city selector persisted in `localStorage`, theatre listing per `city_id`, date pill strip, language/format & time-of-day slot filters, automated screen creation with row-based `seat_type` tiering (`A–Z` rows, `REGULAR` / `PRIME` / `RECLINER`), automatic `showtime_seats` seeding on showtime creation. |
-| **Concurrency & Real-Time** | Two-tier Redis + PostgreSQL seat state engine, atomic `SetNX` 10-minute seat locking with partial-lock rollback, zero-DB-write pending checkout cache, Redis Pub/Sub + Gin SSE live seat map updates with 25s heartbeat, automatic client-side lock expiry timer. |
-| **Checkout & Tickets** | Live countdown timer, Back-button / route-change transaction guard with instant seat release (`POST /bookings/:id/release`), multi-tab payment modal (Card, Netbanking, UPI recording `payment_method` & `payment_ref`), atomic booking confirmation, upcoming vs. past booking history, perforated cinema ticket modal, upcoming booking cancellation with real-time seat release. |
+| **Database & Migrations** | 12 normalized PostgreSQL tables (including `bulk_jobs`), `btree_gist` non-overlapping showtime exclusion constraint, automated startup migrations & seed data loading via `golang-migrate` (`up` / `down` SQL pairs). |
+| **Authentication & Profiles** | Email/password registration (`bcrypt`), email login, Google One-Tap / OAuth Sign-In (`idtoken.Validate` + PostgreSQL `ON CONFLICT (email)` upsert), 7-day HS256 JWT issuance, `AuthRequired` & `AdminRequired` middlewares, profile viewing & editing. |
+| **Movie Catalog & Reviews** | Home hero banner (`is_featured`), live search, sorting & pagination (`limit`, `page`), categorized carousels (`latest`, `now_showing`, `trending`, `upcoming`), movie details, authenticated 1–5 star rating & text review upsert with automatic `user_ratings` recalculation. |
+| **Venues, Bulk Upload & Showtimes** | Multi-city selector persisted in `localStorage`, theatre listing per `city_id`, async bulk CSV theatre import via Redis queue worker (`LPUSH`/`BRPOP`) with SendGrid email notifications and conditional error CSV attachments, date strip, language/format & time-of-day filters, tiered screen creation (`BASIC` / `PRIME` / `RECLINER`), IST-normalized showtime scheduling with 20-minute buffer and collision detection (`23P01`), automatic `showtime_seats` seeding. |
+| **Concurrency & Real-Time** | Two-tier Redis + PostgreSQL seat state engine, atomic `SetNX` 10-minute seat locking with partial-lock rollback, zero-DB-write pending checkout cache, Redis Pub/Sub + Gin SSE live seat map updates with 25s heartbeat. |
+| **Checkout & Tickets** | Live countdown timer, Back-button / route-change guard with instant seat release, Card/Netbanking/UPI payment modal, atomic booking confirmation, upcoming vs. past booking history, perforated ticket modal, ticket verification endpoint, upcoming booking cancellation with real-time seat release. |
 
 ---
 
@@ -544,42 +603,55 @@ Schema creation and seed data are version-controlled inside `migrations/` and ex
 
 ### Backend Directory (`movie-booking-backend/`)
 
-- **`main.go`**: Application entry point. Loads environment config, establishes the `pgxpool` PostgreSQL connection, runs **`runMigrations(cfg.DatabaseURL)`** via `golang-migrate`, initializes Redis, mounts the Gin router via `routes.SetupRouter`, and starts the HTTP server on `cfg.Port`.
-- **`migrations/`**:
-  - `000001_init_schema.up.sql` / `000001_init_schema.down.sql`: Versioned DDL schema creation & rollback for all 11 tables, `cities_id_seq`, and `btree_gist`.
-  - `000002_seed_data.up.sql` / `000002_seed_data.down.sql`: Versioned seed data (`INSERT INTO ...`) and `TRUNCATE ... RESTART IDENTITY CASCADE` rollback.
-- **`config/config.go`**: Loads `.env` via `godotenv` and populates the `Config` struct (`Port`, `DatabaseURL`, `JWTSecret`, `PayUKey`, `PayUSalt`, `PayUBaseURL`, `FrontendURL`, `GoogleClient`, `RedisAddr`) with sensible defaults.
-- **`config/database.go`**: `ConnectDB(databaseUrl)` creates a `pgxpool.Pool` with a 5-second startup timeout and executes `pool.Ping` to fail fast if PostgreSQL is unreachable.
-- **`config/redis.go`**: `InitRedis(addr)` initializes `*redis.Client` (`go-redis/v9`) and verifies connectivity via `Ping`.
-- **`middleware/auth_middleware.go`**:
-  - `AuthRequired(jwtSecret)`: Extracts `Bearer <token>` from the `Authorization` header, validates the HMAC signature and claims, and injects `userID` and `role` into `gin.Context`.
-  - `AdminRequired()`: Checks `c.Get("role") == "admin"` and aborts with `403 Forbidden` otherwise.
-- **`routes/routes.go`**: Configures CORS (`localhost:5173` and `FRONTEND_URL`), instantiates controllers, and mounts all `/api/v1` public, authenticated, and admin routes.
-- **`controllers/auth_controller.go`**: Handles `Register`, `Login`, `GoogleLogin`, `GetMe`, and `UpdateMe`, generating HS256 JWTs via `generateJWT`.
-- **`controllers/movie_controller.go`**: Handles `GetMovies` (with `section`, `language`, `genre` query filters), `GetMoviesbyID`, `CreateMovie`, `UpdateMovie`, `DeleteMovie`, `GetMovieReviews`, and `SubmitMovieReview`.
-- **`controllers/venue_controller.go`**: Handles `GetCities`, `CreateCity`, `GetTheaters`, `CreateTheater`, `UpdateTheater`, `DeleteTheater`, `GetScreens`, and `CreateScreen`.
-- **`controllers/showtime_controller.go`**: Handles `CreateShowtime` (validating RFC3339 timestamps and preventing past-date creation), `GetShowtimesbyMovie`, `GetShowtimeSeats`, `StreamSeats` (SSE endpoint streaming Redis Pub/Sub messages), and `DeleteShowtime`.
-- **`controllers/booking_controller.go`**: Handles `LockSeats`, `ConfirmBooking`, `GetMyBookings`, `CancelBooking`, and `ReleaseBooking`, broadcasting every state transition (`LOCKED`, `BOOKED`, `AVAILABLE`) via `publishSeatUpdate`.
-- **`models/user.go`**: Defines `User` struct and SQL queries (`CreateEmailUser`, `FindUserByEmail`, `FindUserByID`, `UpsertGoogleUser`, `UpdateUserProfile`).
-- **`models/movie.go`**: Defines `Movie` and `MovieReview` structs, movie CRUD queries using PostgreSQL `TEXT[]` array filters (`$2 = ANY(languages)`), and transactional `UpsertMovieReview`.
-- **`models/venue.go`**: Defines `City`, `Theater`, `Screen`, and `Seat` structs, plus `CreateScreenWithSeats` which atomically generates rows `A..Z` and assigns `REGULAR` (front half), `PRIME` (middle), and `RECLINER` (last 2 rows when `rowsCount >= 4`).
-- **`models/showtime.go`**: Defines `ShowTime`, `ShowtimeWithVenue`, and `ShowtimeSeatView`. Implements transactional `CreateShowtime` (auto-seeding `showtime_seats`), `GetShowtimesbyMovie`, `GetShowtimeSeats` (merging Postgres status with Redis `MGET` locks), and `DeleteShowtime`.
-- **`models/booking.go`**: Core concurrency & booking engine containing `LockSeatsAndCreateBooking` (Redis `SetNX` + rollback + `pending_booking` JSON cache), `ConfirmBooking` (Redis ownership check + Postgres ACID insert/update + Redis cleanup), `GetUserBookings` (7-table join), `CancelBooking`, and `ReleasePendingBooking`.
+```text
+movie-booking-backend/
+├── cmd/
+│   ├── main.go                 # Entry point: loads config, connects DB/Redis, runs migrations, starts bulk worker & server
+│   └── api/
+│       └── api.go              # Gin engine setup, CORS, and domain route registration
+├── internal/
+│   ├── db/
+│   │   ├── db.go               # PostgreSQL pgxpool connection helper
+│   │   └── redis.go            # Redis go-redis/v9 client initialization
+│   ├── user/                   # handler.go, service.go, store.go, model.go, routes.go
+│   ├── movie/                  # handler.go, service.go, store.go, model.go, routes.go
+│   ├── venue/                  # handler.go, service.go, store.go, model.go, routes.go, bulk.go (CSV upload & Redis worker)
+│   ├── showtime/               # handler.go, service.go, store.go, model.go, routes.go
+│   └── booking/                # handler.go, service.go, store.go, model.go, routes.go
+├── pkg/
+│   ├── config/                 # Environment config loader (.env)
+│   ├── mailer/                 # mailer.go — SendGrid client & bulk job notification emails with CSV attachment
+│   ├── middleware/             # AuthRequired (JWT) & AdminRequired middlewares
+│   └── security/               # Password hashing / JWT helpers
+├── migrations/
+│   ├── 000001_init_schema.up.sql / .down.sql
+│   └── 000002_seed_data.up.sql / .down.sql
+└── scripts/
+    └── seed.go                 # Concurrent HTTP API seeder for cities, theatres, movies & showtimes
+```
+
+**Vertical Slice Pattern (repeated in `user`, `movie`, `venue`, `showtime`, `booking`):**
+- **`handler.go`** — Thin Gin HTTP handlers that bind requests, delegate to `Service`, and call `writeServiceError` to map `*ServiceError` to HTTP status codes.
+- **`service.go`** — Business logic, input sanitization, validation, Redis orchestration, Pub/Sub publishing, and mapping DB/Redis errors to `*ServiceError`.
+- **`store.go`** — Pure PostgreSQL (`pgxpool`) and Redis (`go-redis/v9`) queries and transactions.
+- **`model.go`** — Domain structs, request/response DTOs, and view models.
+- **`routes.go`** — Registers public, authenticated, and admin routes for that slice on `/api/v1`.
+- **`bulk.go` (in `venue`)** — CSV parsing (`parseTheatersCSV`), `POST /theaters/bulk-upload` handler, Redis `BRPOP` worker (`StartBulkTheaterWorker`), row-by-row insertion, and SendGrid notification dispatch.
 
 ### Frontend Directory (`movie-booking-frontend/src/`)
 
-- **`main.jsx` & `App.jsx`**: Wraps the app in `BrowserRouter`, `AuthProvider`, and `CityProvider`; defines `ProtectedRoute` and `AdminRoute` wrappers and all client routes (`/`, `/movies`, `/movies/:id`, `/movies/:id/showtimes`, `/showtimes/:id/seats`, `/checkout/:bookingId`, `/bookings`, `/profile`, `/admin`).
-- **`api/axios.js`**: Creates the Axios instance pointing to `VITE_API_BASE_URL`, attaches JWT tokens on every request, and clears invalid tokens on `401` responses.
-- **`context/AuthContext.jsx`**: Manages global `user` and `loading` state, restoring sessions via `GET /users/me` on mount and exposing `login`, `register`, `googleLogin`, and `logout`.
-- **`context/CityContext.jsx`**: Fetches `/cities`, persists `selectedCity` in `localStorage`, and exposes `selectCity` and `refreshCities`.
-- **`components/Navbar.jsx`, `AuthModal.jsx`, `Footer.jsx`**: Persistent navigation bar with city picker modal, Google GSI + Email authentication modal, role-aware user dropdown, and footer.
-- **`pages/Home.jsx` & `MoviesList.jsx`**: Landing page with hero banner, floating search bar, section carousels, 4-step booking guide, and filterable full movie grid.
-- **`pages/MovieDetails.jsx`**: Movie synopsis, metadata, interactive star-rating popover form, review cards, and related movies.
-- **`pages/TheatreSelection.jsx`**: Date strip selector, language/time-slot filters, and grouped theatre cards with clickable showtime pills.
-- **`pages/SeatSelection.jsx`**: Tier-grouped interactive seat grid (`RECLINER`, `PRIME`, `REGULAR`), live SSE `seat-update` listener, 1-second local lock-expiry sweeper, 10-seat selection cap, and `POST /bookings/lock` trigger.
-- **`pages/Checkout.jsx`**: 10-minute countdown timer, Back-button/navigation transaction-cancellation guard (`POST /bookings/:id/release`), Card/Netbanking/UPI payment modal, and booking confirmation screen.
-- **`pages/MyBookings.jsx`**: Tabbed Profile editor (`PUT /users/me`) and Booking History (split into Upcoming with countdown reminders & Cancel modal vs. Past), plus a perforated Cinema Ticket modal.
-- **`pages/AdminDashboard.jsx`**: Complete 3-tab admin portal for Movie CRUD, Theatre & City CRUD + Screen/Seat generation, and multi-slot Showtime scheduling/archiving.
+- **`main.jsx` & `App.jsx`**: Wraps the app in `BrowserRouter`, `AuthProvider`, and `CityProvider`; defines `ProtectedRoute` and `AdminRoute` wrappers and all client routes.
+- **`api/axios.js`**: Axios instance targeting `VITE_API_BASE_URL` with JWT header injection and `401` cleanup.
+- **`context/AuthContext.jsx`**: Manages `user` / `loading` state and exposes `login`, `register`, `googleLogin`, and `logout`.
+- **`context/CityContext.jsx`**: Fetches `/cities`, persists `selectedCity` in `localStorage`.
+- **`components/Navbar.jsx`, `AuthModal.jsx`, `Footer.jsx`**: Navigation bar with city picker, Google GSI + Email auth modal, role-aware dropdown, and footer.
+- **`pages/Home.jsx` & `MoviesList.jsx`**: Hero banner, floating search bar, section carousels, and filterable/paginated movie catalog.
+- **`pages/MovieDetails.jsx`**: Synopsis, metadata, interactive star-rating review form, and related movies.
+- **`pages/TheatreSelection.jsx`**: Date strip, language/time-slot filters, and grouped theatre cards with showtime pills.
+- **`pages/SeatSelection.jsx`**: Tier-grouped seat grid, live SSE `seat-update` listener, lock-expiry sweeper, 10-seat cap, and `POST /bookings/lock`.
+- **`pages/Checkout.jsx`**: 10-minute countdown, Back-button transaction guard (`POST /bookings/:id/release`), Card/Netbanking/UPI modal, and confirmation screen.
+- **`pages/MyBookings.jsx`**: Profile editor and Booking History (Upcoming & Past) with perforated cinema ticket modal.
+- **`pages/AdminDashboard.jsx`**: 4-tab admin portal for **Movies**, **Theatres** (including **`+ Bulk Upload CSV`** modal), **Manage Cities**, and **Showtime Scheduling**.
 
 ---
 
@@ -595,15 +667,16 @@ All endpoints are prefixed with `/api/v1`.
 | `POST` | `/auth/register` | Register with `full_name`, `email`, `password` (returns JWT + user) |
 | `POST` | `/auth/login` | Authenticate with `email`, `password` (returns JWT + user) |
 | `POST` | `/auth/google` | Verify Google `id_token` and upsert user (returns JWT + user) |
-| `GET` | `/movies` | List movies (optional query params: `section`, `language`, `genre`) |
+| `GET` | `/movies` | List movies (`section`, `language`, `genre`, `search`, `sort_by`, `limit`, `page`) |
 | `GET` | `/movies/:id` | Get single movie details |
 | `GET` | `/movies/:id/reviews` | Fetch all user reviews for a movie |
 | `GET` | `/cities` | List all configured cities |
 | `GET` | `/theaters` | List theatres (optional query param: `city_id`) |
 | `GET` | `/theaters/:id/screens` | List screens and seat capacities for a theatre |
-| `GET` | `/movies/:id/showtimes` | List active future showtimes for a movie (`city_id`, `date`) |
+| `GET` | `/movies/:id/showtimes` | List active future showtimes for a movie (`city_id`, `date`, `include_past`) |
 | `GET` | `/showtimes/:id/seats` | Get seat map merged with live Redis lock states |
 | `GET` | `/showtimes/:id/stream` | **SSE Stream** (`text/event-stream`) emitting `seat-update` events |
+| `GET` | `/bookings/verify/:ref` | Verify a ticket by `payment_ref` or booking UUID |
 
 ### Authenticated User Endpoints (`Authorization: Bearer <token>`)
 
@@ -616,17 +689,19 @@ All endpoints are prefixed with `/api/v1`.
 | `POST` | `/bookings/:id/confirm` | Confirm payment (`payment_method`, `payment_ref`), persist booking in Postgres, and mark seats `BOOKED` |
 | `POST` | `/bookings/:id/release` | Release pending Redis seat locks when abandoning checkout |
 | `POST` | `/bookings/:id/cancel` | Cancel an upcoming confirmed booking and free seats |
-| `GET` | `/bookings/me` | Fetch user's complete booking history across all tables |
+| `GET` | `/bookings/me` | Fetch user's complete booking history across all 8 joined tables |
 
 ### Admin-Only Endpoints (`Authorization: Bearer <token>` + `role: "admin"`)
 
 | Method | Endpoint | Description |
 | :--- | :--- | :--- |
 | `POST` / `PUT` / `DELETE` | `/movies` & `/movies/:id` | Create, update, or delete movies |
+| `PATCH` | `/movies/:id/featured` | Atomically set a movie as the single featured hero movie |
 | `POST` | `/cities` | Add a new city (enforces unique `name`) |
 | `POST` / `PUT` / `DELETE` | `/theaters` & `/theaters/:id` | Create, update, or delete theatres |
-| `POST` | `/theaters/:id/screens` | Create a screen and auto-generate `rows_count × seats_per_row` seats |
-| `POST` / `DELETE` | `/showtimes` & `/showtimes/:id` | Schedule a new showtime (seeding `showtime_seats`) or delete/archive one |
+| `POST` | `/theaters/bulk-upload` | Upload CSV (`multipart/form-data`: `file`, `email`), enqueue async Redis job, return `202 Accepted` |
+| `POST` | `/theaters/:id/screens` | Create a screen and auto-generate tiered seats |
+| `POST` / `PUT` / `DELETE` | `/showtimes` & `/showtimes/:id` | Schedule, update, or delete showtimes (auto-seeding `showtime_seats`) |
 
 ---
 
@@ -641,30 +716,32 @@ REDIS_ADDR=localhost:6379
 JWT_SECRET=your_super_secret_jwt_key
 GOOGLE_CLIENT_ID=your_google_oauth_client_id.apps.googleusercontent.com
 FRONTEND_URL=http://localhost:5173
+SENDGRID_API_KEY=your_sendgrid_api_key
+SENDGRID_FROM_EMAIL=your_verified_sender_email
 ```
-
-*(Note: URL-encode special characters in your database password—for example, `@` becomes `%40`.)*
 
 Run backend (automatically runs `000001_init_schema.up.sql` and `000002_seed_data.up.sql` on an empty database):
 
 ```bash
 cd movie-booking-backend
 go mod tidy
-go run main.go
+go run ./cmd
 ```
 
 Expected startup output:
 ```text
 Database migrations applied successfully
+Bulk theater worker listening on Redis queue: queue:bulk_theaters
 server started on port 8080...
 ```
 
-### Adding Future Migrations
+### Seeding Sample Showtimes (`scripts/seed.go`)
 
-Never edit an already-applied migration file (`000001` or `000002`). To evolve the schema:
-1. Create a new numbered pair in `migrations/`, e.g. `000003_add_coupon_codes.up.sql` and `000003_add_coupon_codes.down.sql`.
-2. Write the forward SQL in `.up.sql` and the rollback SQL in `.down.sql`.
-3. Restart the Go backend—`golang-migrate` will automatically apply only version `3`.
+```powershell
+$env:ADMIN_EMAIL="your-admin-email"
+$env:ADMIN_PASSWORD="your-admin-password"
+go run ./scripts/seed.go
+```
 
 ### Frontend (`.env` in `movie-booking-frontend/`)
 
