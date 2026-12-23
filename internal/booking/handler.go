@@ -108,9 +108,13 @@ func (bc *BookingHandler) GetMyBookings(c *gin.Context) {
 }
 
 func (bc *BookingHandler) CancelBooking(c *gin.Context) {
-	bookingID := c.Param("id")
-	userID := c.GetString("userID")
+	userID, ok := getAuthenticatedUserID(c)
+	if !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "Unauthorized"})
+		return
+	}
 
+	bookingID := c.Param("id")
 	if err := bc.Service.CancelBooking(c.Request.Context(), bookingID, userID); err != nil {
 		writeServiceError(c, err, "Failed to cancel booking")
 		return
@@ -120,9 +124,13 @@ func (bc *BookingHandler) CancelBooking(c *gin.Context) {
 }
 
 func (bc *BookingHandler) ReleaseBooking(c *gin.Context) {
-	bookingID := c.Param("id")
-	userID := c.GetString("userID")
+	userID, ok := getAuthenticatedUserID(c)
+	if !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "Unauthorized"})
+		return
+	}
 
+	bookingID := c.Param("id")
 	var req struct {
 		ShowtimeSeatIDs []string `json:"showtime_seat_ids"`
 	}

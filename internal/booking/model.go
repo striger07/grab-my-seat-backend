@@ -8,14 +8,14 @@ import (
 
 type Booking struct {
 	ID              string    `json:"id"`
-	UserID          string    `json:"user_id"`
+	UserID          string    `json:"-"`
 	ShowtimeID      string    `json:"showtime_id"`
-	ShowtimeSeatIDs []string  `json:"showtime_seat_ids,omitempty"`
+	ShowtimeSeatIDs []string  `json:"showtime_seat_ids"`
 	TotalAmount     float64   `json:"total_amount"`
 	Status          string    `json:"status"`
 	PaymentMethod   *string   `json:"payment_method,omitempty"`
 	PaymentRef      *string   `json:"payment_ref,omitempty"`
-	LockedUntil     time.Time `json:"locked_until,omitempty"`
+	LockedUntil     time.Time `json:"locked_until"`
 	CreatedAt       time.Time `json:"created_at"`
 }
 
