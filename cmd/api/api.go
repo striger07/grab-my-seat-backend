@@ -44,12 +44,14 @@ func SetupRouter(db *pgxpool.Pool, rdb *redis.Client, cfg *config.Config) *gin.E
 
 	v1 := router.Group("/api/v1")
 	{
-		v1.GET("/health", func(c *gin.Context) {
+		healthHandler := func(c *gin.Context) {
 			c.JSON(http.StatusOK, gin.H{
 				"status":  "ok",
 				"message": "Movie booking API is running",
 			})
-		})
+		}
+		v1.GET("/health", healthHandler)
+		v1.HEAD("/health", healthHandler)
 
 		user.RegisterRoutes(v1, db, cfg)
 		movie.RegisterRoutes(v1, db, cfg)
