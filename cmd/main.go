@@ -6,6 +6,7 @@ import (
 	"log"
 	"movie-booking-backend/cmd/api"
 	"movie-booking-backend/internal/db"
+	"movie-booking-backend/internal/jobs"
 	"movie-booking-backend/internal/venue"
 	"movie-booking-backend/pkg/config"
 	"movie-booking-backend/pkg/mailer"
@@ -37,29 +38,37 @@ func runMigrations(databaseURL string) {
 }
 
 func main() {
-	//config loading so that we can access env variables
+	// Config loading so that we can access env variables
 	cfg := config.Load()
-	// connecting the database
+
+	// Connecting to the database
 	pgPool, err := db.ConnectDB(cfg.DatabaseURL)
 	if err != nil {
 		log.Fatalf("Failed to connect to database:%v", err)
 	}
 	defer pgPool.Close()
 
-	//running migrations
+	// Running migrations
 	runMigrations(cfg.DatabaseURL)
 
-	//getting redis address
+	// Getting Redis client
 	rdb := db.InitRedis(cfg.RedisAddr)
 	defer rdb.Close()
 
-	//initializing sendgrid mailer and starting bulk theater background worker
+	// Initializing SendGrid mailer
 	m := mailer.NewMailer(cfg.SendGridAPIKey, cfg.SendGridFromEmail)
+
+	// Initialize and start shared background worker
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go venue.StartBulkTheaterWorker(ctx, pgPool, rdb, m)
 
-	//creating router with api setuprouter functuon
+	worker := jobs.NewWorker(rdb)
+	worker.Register(jobs.QueueBulkTheaters, func(ctx context.Context, jobID string) {
+		venue.ProcessBulkTheaterJob(ctx, pgPool, m, jobID)
+	})
+	worker.Start(ctx)
+
+	// Creating router with api.SetupRouter function
 	router := api.SetupRouter(pgPool, rdb, cfg)
 	log.Printf("server started on port %s...", cfg.Port)
 
