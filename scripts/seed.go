@@ -569,7 +569,7 @@ func main() {
 	}
 	fmt.Printf("Total new movies created: %d\n", createdMovieCount)
 
-	// 6. Schedule Showtimes Across Active Movies & Theatres for Dec 22–28, 2026
+	// 6. Schedule Showtimes Across Active Movies & Theatres for Dec 22, 2026 – Jan 7, 2027
 	_, _, _ = api.do("GET", "/movies", nil, &existingMoviesResp)
 	var theatersResp struct {
 		Theaters []struct {
@@ -596,6 +596,16 @@ func main() {
 		time.Date(2026, time.December, 26, 0, 0, 0, 0, ist),
 		time.Date(2026, time.December, 27, 0, 0, 0, 0, ist),
 		time.Date(2026, time.December, 28, 0, 0, 0, 0, ist),
+		time.Date(2026, time.December, 29, 0, 0, 0, 0, ist),
+		time.Date(2026, time.December, 30, 0, 0, 0, 0, ist),
+		time.Date(2026, time.December, 31, 0, 0, 0, 0, ist),
+		time.Date(2027, time.January, 1, 0, 0, 0, 0, ist),
+		time.Date(2027, time.January, 2, 0, 0, 0, 0, ist),
+		time.Date(2027, time.January, 3, 0, 0, 0, 0, ist),
+		time.Date(2027, time.January, 4, 0, 0, 0, 0, ist),
+		time.Date(2027, time.January, 5, 0, 0, 0, 0, ist),
+		time.Date(2027, time.January, 6, 0, 0, 0, 0, ist),
+		time.Date(2027, time.January, 7, 0, 0, 0, 0, ist),
 	}
 	slotHours := []int{11, 15, 19, 22}
 	createdShowtimes := 0
@@ -648,5 +658,5 @@ func main() {
 		}
 	}
 
-	fmt.Printf("Done! Scheduled %d new showtimes for Dec 22, 23, 24, 25, 26, 27, and 28.\n", createdShowtimes)
+	fmt.Printf("Done! Scheduled %d new showtimes for Dec 22, 2026 – Jan 7, 2027.\n", createdShowtimes)
 }

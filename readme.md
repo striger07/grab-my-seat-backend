@@ -20,7 +20,7 @@
 ### Backend (`movie-booking-backend`)
 
 - **Language & Web Framework:** Go `1.27.3` with **Gin** (`github.com/gin-gonic/gin v1.12.0`) and **Gin CORS** (`github.com/gin-contrib/cors v1.7.11`)
-- **Architecture:** Domain-Driven Vertical Slice Architecture (`booking`, `movie`, `showtime`, `user`, `venue`), each split cleanly into `handler.go` (thin HTTP transport), `service.go` (business logic & `ServiceError` mapping), `store.go` (PostgreSQL/Redis data access), `model.go` (structs & DTOs), and `routes.go` (plus `bulk.go` in `venue` for async CSV ingestion)
+- **Architecture:** Domain-Driven Vertical Slice Architecture (`booking`, `movie`, `showtime`, `user`, `venue`), each split cleanly into `handler.go` (thin HTTP transport), `service.go` (business logic & `ServiceError` mapping), `store.go` (PostgreSQL/Redis data access), `model.go` (structs & DTOs), and `routes.go` (plus `job.go` in `venue` for domain background jobs, powered by shared infrastructure in `internal/jobs/`)
 - **Primary Database:** **PostgreSQL 18.7** accessed via **pgx/v5** connection pooling (`github.com/jackc/pgx/v5/pgxpool v5.13.0`)
 - **Database Migrations:** **golang-migrate** (`github.com/golang-migrate/migrate/v4`) with PostgreSQL and `file://` source drivers for automated, versioned schema and seed data execution on server startup
 - **In-Memory Store, Queue & Real-Time Broker:** **Redis** via **go-redis/v9** (`github.com/redis/go-redis/v9 v9.24.0`) used for:
@@ -28,7 +28,7 @@
   - Temporary pending checkout session caching (`pending_booking:<id>`)
   - Live seat state overlay (`MGET`)
   - Real-time event broadcasting (`PUBLISH` / `SUBSCRIBE` on `showtime:<id>`)
-  - Asynchronous bulk theater import queueing (`LPUSH` / `BRPOP` on `queue:bulk_theaters`)
+  - Asynchronous bulk theater import queueing (`LPUSH` / `BRPOP` on `queue:bulk_theaters` via `internal/jobs/`)
 - **Email & Notifications:** **SendGrid** (`github.com/sendgrid/sendgrid-go`) for sending bulk theater import summaries with conditional base64-encoded CSV error attachments (`theater_import_errors.csv`)
 - **Authentication & Security:**
   - **JWT** (`github.com/golang-jwt/jwt/v5 v5.3.1`, HS256 signed tokens with 7-day expiry)
@@ -209,7 +209,7 @@ erDiagram
     }
 ```
 
-### 2.2 Class Diagram (Vertical Slice Handlers, Services, Mailer & Domain Models)
+### 2.2 Class Diagram (Vertical Slice Handlers, Services, Jobs, Mailer & Domain Models)
 
 ```mermaid
 classDiagram
@@ -242,6 +242,22 @@ classDiagram
         -string fromName
         +NewMailer(apiKey, fromEmail) *Mailer
         +SendBulkJobNotification(toEmail, summary) error
+    }
+
+    class JobWorker {
+        -redis.Client rdb
+        -map handlers
+        +NewWorker(rdb) *Worker
+        +Register(queueKey, handler)
+        +Start(ctx)
+        -listen(ctx, queueKey, handler)
+    }
+
+    class JobScheduler {
+        -[]ScheduledTask tasks
+        +NewScheduler() *Scheduler
+        +Add(name, interval, fn)
+        +Start(ctx)
     }
 
     class UserHandler {
@@ -359,7 +375,8 @@ classDiagram
     UserHandler --> UserService : delegates to
     MovieHandler --> MovieService : delegates to
     VenueHandler --> VenueService : delegates to
-    VenueHandler ..> Mailer : worker uses
+    VenueHandler ..> JobWorker : registers ProcessBulkTheaterJob
+    JobWorker ..> Mailer : worker uses
     ShowtimeHandler --> ShowtimeService : delegates to
     BookingHandler --> BookingService : delegates to
 
@@ -465,8 +482,10 @@ Schema creation and seed data are version-controlled inside `migrations/` and ex
 
 ### C. Checkout, Payment & Persistence Flow
 
+> **Demo Disclaimer:** Checkout uses a **mock/test payment flow** for portfolio demonstration—no real payments or card details are collected.
+
 1. **Countdown & Navigation Guard (`Checkout.jsx`):** Live 10-minute countdown derived from `locked_until`. Leaving mid-checkout calls `POST /api/v1/bookings/:id/release` to immediately delete Redis locks and broadcast `AVAILABLE`.
-2. **Payment & Atomic Confirmation (`POST /api/v1/bookings/:id/confirm`):**
+2. **Mock Payment & Atomic Confirmation (`POST /api/v1/bookings/:id/confirm`):**
   - Verifies `pending_booking:<id>` and every `seat_lock` key still belong to `userID`.
   - Runs `InsertConfirmedBookingTx` in PostgreSQL to insert `bookings` (`CONFIRMED`) and update `showtime_seats` (`BOOKED`) where `status = 'AVAILABLE'`.
   - Deletes temporary Redis keys and broadcasts `BOOKED` over Pub/Sub.
@@ -480,8 +499,8 @@ Schema creation and seed data are version-controlled inside `migrations/` and ex
 ### E. Bulk Theater CSV Upload & Async Worker Flow
 
 1. **Frontend Submission (`AdminDashboard.jsx`):** Admin clicks **`+ Bulk Upload CSV`**, selects a `.csv` file (`city_id,name,address,logo_url`), enters a notification email, and submits `multipart/form-data` to `POST /api/v1/theaters/bulk-upload`.
-2. **Validation & Queueing (`BulkUploadTheaters` in `internal/venue/bulk.go`):** Validates the email and CSV format, stores the parsed rows in PostgreSQL `bulk_jobs` (`status = 'PENDING'`), pushes `jobID` onto Redis list `queue:bulk_theaters` via `LPUSH`, and immediately returns **`202 Accepted`**.
-3. **Background Processing (`StartBulkTheaterWorker` / `processBulkTheaterJob`):** A goroutine launched in `cmd/main.go` blocks on `BRPOP queue:bulk_theaters`, claims each job (`PROCESSING`), and inserts rows into `theaters`:
+2. **Validation & Queueing (`BulkUploadTheaters` in `internal/venue/job.go`):** Validates the email and CSV format, stores the parsed rows in PostgreSQL `bulk_jobs` (`status = 'PENDING'`), calls `jobs.Enqueue(ctx, rdb, jobs.QueueBulkTheaters, jobID)` to push `jobID` onto Redis list `queue:bulk_theaters` via `LPUSH`, and immediately returns **`202 Accepted`**.
+3. **Background Processing (`jobs.NewWorker(rdb)` → `venue.ProcessBulkTheaterJob`):** In `cmd/main.go`, `jobs.NewWorker(rdb)` registers `venue.ProcessBulkTheaterJob` on `jobs.QueueBulkTheaters` and starts a background goroutine that blocks on `BRPOP queue:bulk_theaters`. For each popped `jobID`, `ProcessBulkTheaterJob` claims the job (`PROCESSING`) and inserts rows into `theaters`:
   - Missing or blank `logo_url` values are converted to `NULL` via `NULLIF($4, '')` and fall back to a dark circular acronym badge on the frontend.
   - Failed rows are translated into readable messages (`23505` duplicate theater, `23503` invalid `city_id`) and written to an in-memory CSV buffer.
   - Updates `bulk_jobs` with `status` (`COMPLETED`, `COMPLETED_WITH_ERRORS`, or `FAILED`), counts, `error_report`, and `completed_at`.
@@ -498,9 +517,9 @@ Schema creation and seed data are version-controlled inside `migrations/` and ex
 | **Database & Migrations** | 12 normalized PostgreSQL tables (including `bulk_jobs`), `btree_gist` non-overlapping showtime exclusion constraint, automated startup migrations & seed data loading via `golang-migrate` (`up` / `down` SQL pairs). |
 | **Authentication & Profiles** | Email/password registration (`bcrypt`), email login, Google One-Tap / OAuth Sign-In (`idtoken.Validate` + PostgreSQL `ON CONFLICT (email)` upsert), 7-day HS256 JWT issuance, `AuthRequired` & `AdminRequired` middlewares, profile viewing & editing. |
 | **Movie Catalog & Reviews** | Home hero banner (`is_featured`), live search, sorting & pagination (`limit`, `page`), categorized carousels (`latest`, `now_showing`, `trending`, `upcoming`), movie details, authenticated 1–5 star rating & text review upsert with automatic `user_ratings` recalculation. |
-| **Venues, Bulk Upload & Showtimes** | Multi-city selector persisted in `localStorage`, theatre listing per `city_id`, async bulk CSV theatre import via Redis queue worker (`LPUSH`/`BRPOP`) with SendGrid email notifications and conditional error CSV attachments, date strip, language/format & time-of-day filters, tiered screen creation (`BASIC` / `PRIME` / `RECLINER`), IST-normalized showtime scheduling with 20-minute buffer and collision detection (`23P01`), automatic `showtime_seats` seeding. |
+| **Venues, Bulk Upload & Showtimes** | Multi-city selector persisted in `localStorage`, theatre listing per `city_id`, async bulk CSV theatre import via shared `internal/jobs/` Redis queue worker (`LPUSH`/`BRPOP`) with SendGrid email notifications and conditional error CSV attachments, date strip, language/format & time-of-day filters, tiered screen creation (`BASIC` / `PRIME` / `RECLINER`), IST-normalized showtime scheduling with 20-minute buffer and collision detection (`23P01`), automatic `showtime_seats` seeding. |
 | **Concurrency & Real-Time** | Two-tier Redis + PostgreSQL seat state engine, atomic `SetNX` 10-minute seat locking with partial-lock rollback, zero-DB-write pending checkout cache, Redis Pub/Sub + Gin SSE live seat map updates with 25s heartbeat. |
-| **Checkout & Tickets** | Live countdown timer, Back-button / route-change guard with instant seat release, Card/Netbanking/UPI payment modal, atomic booking confirmation, upcoming vs. past booking history, perforated ticket modal, ticket verification endpoint, upcoming booking cancellation with real-time seat release. |
+| **Checkout & Tickets** | Live countdown timer, Back-button / route-change guard with instant seat release, mock/test checkout confirmation flow (demo only; no real payment data collected), atomic booking confirmation, upcoming vs. past booking history, perforated ticket modal, ticket verification endpoint, upcoming booking cancellation with real-time seat release. |
 
 ---
 
@@ -511,16 +530,17 @@ Schema creation and seed data are version-controlled inside `migrations/` and ex
 ```text
 movie-booking-backend/
 ├── cmd/
-│   ├── main.go                 # Entry point: loads config, connects DB/Redis, runs migrations, starts bulk worker & server
+│   ├── main.go                 # Entry point: loads config, connects DB/Redis, runs migrations, wires jobs.NewWorker & server
 │   └── api/
 │       └── api.go              # Gin engine setup, CORS, and domain route registration
 ├── internal/
 │   ├── db/
 │   │   ├── db.go               # PostgreSQL pgxpool connection helper
 │   │   └── redis.go            # Redis go-redis/v9 client initialization
+│   ├── jobs/                   # Shared background job infrastructure: queue.go (LPush helper), worker.go (BRPop dispatcher), scheduler.go (periodic ticker)
 │   ├── user/                   # handler.go, service.go, store.go, model.go, routes.go
 │   ├── movie/                  # handler.go, service.go, store.go, model.go, routes.go
-│   ├── venue/                  # handler.go, service.go, store.go, model.go, routes.go, bulk.go (CSV upload & Redis worker)
+│   ├── venue/                  # handler.go, service.go, store.go, model.go, routes.go, job.go (CSV upload & bulk job handler)
 │   ├── showtime/               # handler.go, service.go, store.go, model.go, routes.go
 │   └── booking/                # handler.go, service.go, store.go, model.go, routes.go
 ├── pkg/
@@ -532,7 +552,7 @@ movie-booking-backend/
 │   ├── 000001_init_schema.up.sql / .down.sql
 │   └── 000002_seed_data.up.sql / .down.sql
 └── scripts/
-    └── seed.go                 # Concurrent HTTP API seeder for cities, theatres, movies & showtimes
+    └── seed.go                 # Concurrent HTTP API seeder for cities, theatres, movies & showtimes (Dec 22, 2026 – Jan 7, 2027)
 ```
 
 **Vertical Slice Pattern (repeated in `user`, `movie`, `venue`, `showtime`, `booking`):**
@@ -541,7 +561,7 @@ movie-booking-backend/
 - **`store.go`** — Pure PostgreSQL (`pgxpool`) and Redis (`go-redis/v9`) queries and transactions.
 - **`model.go`** — Domain structs, request/response DTOs, and view models.
 - **`routes.go`** — Registers public, authenticated, and admin routes for that slice on `/api/v1`.
-- **`bulk.go` (in `venue`)** — CSV parsing (`parseTheatersCSV`), `POST /theaters/bulk-upload` handler, Redis `BRPOP` worker (`StartBulkTheaterWorker`), row-by-row insertion, and SendGrid notification dispatch.
+- **`job.go` (in `venue`)** — Domain-specific background job logic: CSV parsing (`parseTheatersCSV`), `POST /theaters/bulk-upload` handler calling `jobs.Enqueue(...)`, `ProcessBulkTheaterJob` handler registered with `jobs.NewWorker(rdb)`, row-by-row insertion, and SendGrid notification dispatch.
 
 ### Frontend Directory (`movie-booking-frontend/src/`)
 
@@ -554,7 +574,7 @@ movie-booking-backend/
 - **`pages/MovieDetails.jsx`**: Synopsis, metadata, interactive star-rating review form, and related movies.
 - **`pages/TheatreSelection.jsx`**: Date strip, language/time-slot filters, and grouped theatre cards with showtime pills.
 - **`pages/SeatSelection.jsx`**: Tier-grouped seat grid, live SSE `seat-update` listener, lock-expiry sweeper, 10-seat cap, and `POST /bookings/lock`.
-- **`pages/Checkout.jsx`**: 10-minute countdown, Back-button transaction guard (`POST /bookings/:id/release`), Card/Netbanking/UPI modal, and confirmation screen.
+- **`pages/Checkout.jsx`**: 10-minute countdown, Back-button transaction guard (`POST /bookings/:id/release`), mock/test checkout confirmation flow with demo disclaimer banner, and confirmation screen.
 - **`pages/MyBookings.jsx`**: Profile editor and Booking History (Upcoming & Past) with perforated cinema ticket modal.
 - **`pages/AdminDashboard.jsx`**: 4-tab admin portal for **Movies**, **Theatres** (including **`+ Bulk Upload CSV`** modal), **Manage Cities**, and **Showtime Scheduling**.
 
@@ -591,7 +611,7 @@ All endpoints are prefixed with `/api/v1`.
 | `PUT` | `/users/me` | Update `full_name` and `avatar_url` |
 | `POST` | `/movies/:id/reviews` | Submit or update a 1–5 star rating and `review_text` |
 | `POST` | `/bookings/lock` | Atomically lock selected seats in Redis for 10 minutes |
-| `POST` | `/bookings/:id/confirm` | Confirm payment (`payment_method`, `payment_ref`), persist booking in Postgres, and mark seats `BOOKED` |
+| `POST` | `/bookings/:id/confirm` | Confirm mock/test checkout (`payment_method`, `payment_ref`), persist booking in Postgres, and mark seats `BOOKED` |
 | `POST` | `/bookings/:id/release` | Release pending Redis seat locks when abandoning checkout |
 | `POST` | `/bookings/:id/cancel` | Cancel an upcoming confirmed booking and free seats |
 | `GET` | `/bookings/me` | Fetch user's complete booking history across all 8 joined tables |
@@ -604,7 +624,7 @@ All endpoints are prefixed with `/api/v1`.
 | `PATCH` | `/movies/:id/featured` | Atomically set a movie as the single featured hero movie |
 | `POST` | `/cities` | Add a new city (enforces unique `name`) |
 | `POST` / `PUT` / `DELETE` | `/theaters` & `/theaters/:id` | Create, update, or delete theatres |
-| `POST` | `/theaters/bulk-upload` | Upload CSV (`multipart/form-data`: `file`, `email`), enqueue async Redis job, return `202 Accepted` |
+| `POST` | `/theaters/bulk-upload` | Upload CSV (`multipart/form-data`: `file`, `email`), enqueue async Redis job via `jobs.Enqueue`, return `202 Accepted` |
 | `POST` | `/theaters/:id/screens` | Create a screen and auto-generate tiered seats |
 | `POST` / `PUT` / `DELETE` | `/showtimes` & `/showtimes/:id` | Schedule, update, or delete showtimes (auto-seeding `showtime_seats`) |
 
@@ -636,11 +656,13 @@ go run ./cmd
 Expected startup output:
 ```text
 Database migrations applied successfully
-Bulk theater worker listening on Redis queue: queue:bulk_theaters
+[jobs] Worker listening on queue: queue:bulk_theaters
 server started on port 8080...
 ```
 
 ### Seeding Sample Showtimes (`scripts/seed.go`)
+
+`scripts/seed.go` seeds sample cities, theatres, movies, and showtimes for **Dec 22, 2026 – Jan 7, 2027**. It defaults to the deployed Render API (`https://grab-my-seat-backend.onrender.com/api/v1`) unless `API_URL` is overridden.
 
 ```powershell
 $env:ADMIN_EMAIL="your-admin-email"
