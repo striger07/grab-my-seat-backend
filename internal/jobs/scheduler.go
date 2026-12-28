@@ -36,7 +36,6 @@ func (s *Scheduler) Start(ctx context.Context) {
 			log.Printf("[jobs] Scheduler started task '%s' (every %s)", t.Name, t.Interval)
 			ticker := time.NewTicker(t.Interval)
 			defer ticker.Stop()
-
 			for {
 				select {
 				case <-ctx.Done():
