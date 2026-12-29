@@ -285,3 +285,16 @@ func CreateScreenWithSeats(ctx context.Context, db *pgxpool.Pool, screen *Screen
 
 	return tx.Commit(ctx)
 }
+
+func CreateBulkTheaterJob(ctx context.Context, db *pgxpool.Pool, adminEmail, filePath string) (string, error) {
+	var jobID string
+	query := `
+		INSERT INTO bulk_jobs (job_type, admin_email, status, file_path)
+		VALUES ('BULK_THEATERS', $1, 'PENDING', $2)
+		RETURNING id
+	`
+	if err := db.QueryRow(ctx, query, adminEmail, filePath).Scan(&jobID); err != nil {
+		return "", err
+	}
+	return jobID, nil
+}

@@ -249,3 +249,11 @@ func (s *VenueService) CreateScreen(ctx context.Context, theaterID string, req C
 
 	return &screen, nil
 }
+
+func (s *VenueService) CreateBulkTheaterJob(ctx context.Context, adminEmail, filePath string) (string, error) {
+	jobID, err := CreateBulkTheaterJob(ctx, s.DB, strings.TrimSpace(adminEmail), filePath)
+	if err != nil {
+		return "", &ServiceError{Status: http.StatusInternalServerError, Message: "Failed to create bulk upload job", Err: err}
+	}
+	return jobID, nil
+}

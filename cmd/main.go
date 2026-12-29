@@ -7,7 +7,6 @@ import (
 	"movie-booking-backend/cmd/api"
 	"movie-booking-backend/internal/db"
 	"movie-booking-backend/internal/jobs"
-	"movie-booking-backend/internal/venue"
 	"movie-booking-backend/pkg/config"
 	"movie-booking-backend/pkg/mailer"
 
@@ -66,10 +65,10 @@ func main() {
 	worker := jobs.NewWorker(rdb)
 	//registers the queue-to-handler mapping
 	worker.Register(jobs.QueueBulkTheaters, func(ctx context.Context, jobID string) {
-		venue.ProcessBulkTheaterJob(ctx, pgPool, m, jobID)
+		jobs.ProcessBulkTheaterJob(ctx, pgPool, m, jobID)
 	})
 	//spawns a background goroutine running w.listen(...) for each registered queue.
-	//listen() blocks on Redis 
+	//listen() blocks on Redis
 	// BRPop(ctx, 0, "queue:bulk_theaters"), using near-zero CPU while waiting for a job
 	worker.Start(ctx)
 

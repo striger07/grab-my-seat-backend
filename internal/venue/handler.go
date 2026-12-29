@@ -2,9 +2,16 @@ package venue
 
 import (
 	"errors"
+	"io"
 	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"movie-booking-backend/internal/jobs"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
 )
@@ -152,6 +159,65 @@ func (vc *VenueHandler) DeleteTheater(c *gin.Context) {
 
 	c.JSON(http.StatusOK, gin.H{
 		"message": "Theater deleted successfully",
+	})
+}
+
+func (vc *VenueHandler) BulkUploadTheaters(c *gin.Context) {
+	adminEmail := strings.TrimSpace(c.PostForm("email"))
+	if adminEmail == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "admin email is required"})
+		return
+	}
+
+	fileHeader, err := c.FormFile("file")
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "CSV file is required"})
+		return
+	}
+
+	file, err := fileHeader.Open()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to open CSV file"})
+		return
+	}
+	defer file.Close()
+
+	if err := os.MkdirAll("./uploads", 0o755); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to prepare upload directory"})
+		return
+	}
+	filePath := filepath.Join("./uploads", uuid.NewString()+".csv")
+
+	dst, err := os.Create(filePath)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create temp file"})
+		return
+	}
+	if _, err := io.Copy(dst, file); err != nil {
+		dst.Close()
+		os.Remove(filePath)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to save uploaded file"})
+		return
+	}
+	dst.Close()
+
+	jobID, err := vc.Service.CreateBulkTheaterJob(c.Request.Context(), adminEmail, filePath)
+	if err != nil {
+		os.Remove(filePath)
+		writeServiceError(c, err, "Failed to create bulk upload job")
+		return
+	}
+
+	if err := jobs.Enqueue(c.Request.Context(), vc.Service.RDB, jobs.QueueBulkTheaters, jobID); err != nil {
+		os.Remove(filePath)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to enqueue bulk job"})
+		return
+	}
+
+	c.JSON(http.StatusAccepted, gin.H{
+		"job_id":  jobID,
+		"status":  "PENDING",
+		"message": "Bulk theater import queued. You will receive an email once processing completes.",
 	})
 }
 

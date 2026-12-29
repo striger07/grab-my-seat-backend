@@ -13,3 +13,4 @@ CREATE TABLE IF NOT EXISTS bulk_jobs (
 );
 
 CREATE INDEX IF NOT EXISTS idx_bulk_jobs_status ON bulk_jobs(status);
+ALTER TABLE bulk_jobs ADD COLUMN IF NOT EXISTS file_path TEXT;
