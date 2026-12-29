@@ -32,6 +32,8 @@ func formatBulkRowError(err error) string {
 
 func ProcessBulkTheaterJob(ctx context.Context, pgPool *pgxpool.Pool, m *mailer.Mailer, jobID string) {
 	var adminEmail, filePath string
+	//updates the job id and set status to pending
+	//and pulls out admin_email and file_path
 	err := pgPool.QueryRow(ctx, `
 		UPDATE bulk_jobs
 		SET status = 'PROCESSING'
@@ -42,7 +44,12 @@ func ProcessBulkTheaterJob(ctx context.Context, pgPool *pgxpool.Pool, m *mailer.
 		log.Printf("[jobs] failed to claim job %s: %v", jobID, err)
 		return
 	}
-
+	//Deletes ./uploads/<uuid>.csv when the function returns.
+	//It's placed before defer f.Close() because Go runs
+	//defers in LIFO order—so f.Close()
+	//executes first, releasing the OS file lock, and then
+	//os.Remove(filePath) deletes the file.
+	//!os.IsNotExist(rmErr) avoids noisy logs if the file was already gone.
 	defer func() {
 		if filePath != "" {
 			if rmErr := os.Remove(filePath); rmErr != nil && !os.IsNotExist(rmErr) {
@@ -50,7 +57,9 @@ func ProcessBulkTheaterJob(ctx context.Context, pgPool *pgxpool.Pool, m *mailer.
 			}
 		}
 	}()
-
+	//Open CSV & skip header
+	//Opens the file for reading and defers closing it.
+	//If opening fails, marks the job FAILED and returns
 	f, err := os.Open(filePath)
 	if err != nil {
 		log.Printf("[jobs] failed to open CSV %s: %v", filePath, err)
@@ -59,12 +68,17 @@ func ProcessBulkTheaterJob(ctx context.Context, pgPool *pgxpool.Pool, m *mailer.
 	}
 	defer f.Close()
 
+	//Wraps the file in a streaming csv.Reader
+	//and calls reader.Read() once to discard the
+	//header row (e.g., city_id,name,address,logo_url).
+	//If the file is empty or unreadable, marks the job FAILED and returns.
 	reader := csv.NewReader(f)
 	if _, err := reader.Read(); err != nil {
 		_, _ = pgPool.Exec(ctx, `UPDATE bulk_jobs SET status = 'FAILED', completed_at = NOW() WHERE id = $1`, jobID)
 		return
 	}
 
+	//Creates an in-memory CSV (errBuf) only for failed rows, and writes its header row
 	var (
 		errBuf       bytes.Buffer
 		errWriter    = csv.NewWriter(&errBuf)
@@ -74,6 +88,10 @@ func ProcessBulkTheaterJob(ctx context.Context, pgPool *pgxpool.Pool, m *mailer.
 	)
 	_ = errWriter.Write([]string{"city_id", "name", "address", "logo_url", "error"})
 
+	//Reads one CSV line at a time until io.EOF.
+	//If the row is malformed or missing the
+	//3 required columns (city_id, name, address),
+	//logs it to errWriter and moves to the next row
 	for {
 		rec, err := reader.Read()
 		if err == io.EOF {
@@ -85,7 +103,8 @@ func ProcessBulkTheaterJob(ctx context.Context, pgPool *pgxpool.Pool, m *mailer.
 			_ = errWriter.Write([]string{"", "", "", "", "invalid or incomplete CSV row"})
 			continue
 		}
-
+		//Parses and trims each column (logo_url is optional),
+		//validates them, and records invalid rows in errWriter
 		cityID, err := strconv.Atoi(strings.TrimSpace(rec[0]))
 		name := strings.TrimSpace(rec[1])
 		address := strings.TrimSpace(rec[2])
@@ -93,6 +112,7 @@ func ProcessBulkTheaterJob(ctx context.Context, pgPool *pgxpool.Pool, m *mailer.
 		if len(rec) >= 4 {
 			logoURL = strings.TrimSpace(rec[3])
 		}
+		//checking the error list and updating the failed count which will be used further for csv generation
 		if err != nil || cityID <= 0 || name == "" || address == "" {
 			failedCount++
 			_ = errWriter.Write([]string{rec[0], name, address, logoURL, "invalid city_id, name, or address"})
@@ -104,6 +124,7 @@ func ProcessBulkTheaterJob(ctx context.Context, pgPool *pgxpool.Pool, m *mailer.
 			VALUES ($1, $2, $3, NULLIF($4, ''))
 		`, cityID, name, address, logoURL)
 		if err != nil {
+			//checking the error list and updating the failed count which will be used further for csv generation
 			failedCount++
 			_ = errWriter.Write([]string{rec[0], name, address, logoURL, formatBulkRowError(err)})
 			continue
@@ -112,6 +133,7 @@ func ProcessBulkTheaterJob(ctx context.Context, pgPool *pgxpool.Pool, m *mailer.
 	}
 	errWriter.Flush()
 
+	//Sets final status based on counts and updates bulk_jobs with the summary stats and completion timestamp.
 	status := "COMPLETED"
 	if failedCount > 0 && successCount == 0 {
 		status = "FAILED"
@@ -125,6 +147,11 @@ func ProcessBulkTheaterJob(ctx context.Context, pgPool *pgxpool.Pool, m *mailer.
 		WHERE id = $5
 	`, status, totalRows, successCount, failedCount, jobID)
 
+	//Attaches theater_import_errors.csv only
+	//if at least one row failed, then sends
+	//the summary email via SendGrid.
+	// When ProcessBulkTheaterJob returns, f.Close()
+	// runs first, then os.Remove(filePath) cleans up the CSV from ./uploads/
 	summary := mailer.BulkJobSummary{
 		JobId:        jobID,
 		Status:       status,

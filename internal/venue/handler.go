@@ -163,51 +163,84 @@ func (vc *VenueHandler) DeleteTheater(c *gin.Context) {
 }
 
 func (vc *VenueHandler) BulkUploadTheaters(c *gin.Context) {
+	//reads the email and validates it
 	adminEmail := strings.TrimSpace(c.PostForm("email"))
 	if adminEmail == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "admin email is required"})
 		return
 	}
-
+	//Gets the metadata/handle for the uploaded file under the form key "file"
+	//if file is not sent we send error
 	fileHeader, err := c.FormFile("file")
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "CSV file is required"})
 		return
 	}
 
+	//Opens the uploaded file as a readable stream
 	file, err := fileHeader.Open()
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to open CSV file"})
 		return
 	}
+	//ensures it's closed when the handler exits
 	defer file.Close()
 
+	//os.MkdirAll creates the ./uploads folder if it doesn't exist yet
+	//0o755 is an octal (base-8) Unix file permission.
+	//In Go, the 0o prefix just tells the compiler "this number is octal"
+	//read = 4, write = 2, execute = 1
+	// 7(4 + 2 + 1): Owner (your Go server process)
+	//can read, write, and enter/search the ./uploads directory
+	// 5 (4 + 0 + 1): Group can read and enter the directory, but not write/delete.
+	// 5 (4 + 0 + 1): Others can read and enter the directory, but not write/delete.
+	//It's the standard default permission for creating a normal folder in Go with os.MkdirAll
 	if err := os.MkdirAll("./uploads", 0o755); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to prepare upload directory"})
 		return
 	}
+	//filepath.Join safely builds ./uploads/<random-uuid>.csv
+	//Using a UUID prevents filename collisions
+	//when two admins upload theaters.csv at the same time
 	filePath := filepath.Join("./uploads", uuid.NewString()+".csv")
 
+	//Creates an empty file on disk at filePath and opens it for writing
 	dst, err := os.Create(filePath)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create temp file"})
 		return
 	}
+
+	//io.Copy(dst, file) streams bytes
+	//from the upload directly to
+	//disk using a small fixed buffer (~32 KB)
+	//instead of loading the entire CSV into RAM
+	//If copying fails, it closes dst first,
+	//deletes the partial file (os.Remove), and returns 500
 	if _, err := io.Copy(dst, file); err != nil {
 		dst.Close()
 		os.Remove(filePath)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to save uploaded file"})
 		return
 	}
+	//dst.Close() is called immediately (not defer)
+	//so the file is flushed and unlocked on
+	//disk before the background worker tries to open it
 	dst.Close()
 
+	//Inserts a PENDING row into bulk_jobs storing only adminEmail and filePath
+	//If the DB insert fails,
+	//it deletes the CSV from disk so you don't leave
+	//orphan files behind, then returns the error
 	jobID, err := vc.Service.CreateBulkTheaterJob(c.Request.Context(), adminEmail, filePath)
 	if err != nil {
 		os.Remove(filePath)
 		writeServiceError(c, err, "Failed to create bulk upload job")
 		return
 	}
-
+	//Pushes jobID onto the Redis list
+	//queue:bulk_theaters. If Redis fails,
+	//it cleans up the file on disk and returns 500
 	if err := jobs.Enqueue(c.Request.Context(), vc.Service.RDB, jobs.QueueBulkTheaters, jobID); err != nil {
 		os.Remove(filePath)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to enqueue bulk job"})

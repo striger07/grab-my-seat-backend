@@ -9,14 +9,21 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-// A function signature contract.
-// Every domain job handler just needs to accept a ctx
-// and a jobID—the worker itself doesn't know or care
-// whether the job imports theaters, sends emails, or processes refunds.
+// This defines a custom function type
+// Any function in your codebase that
+// takes (context.Context, string) and returns nothing satisfies HandlerFunc
+// This keeps worker.go decoupled from your domain logic.
+// The worker doesn't import venue, pgxpool, or mailer
+// In cmd/main.go, you wrap ProcessBulkTheaterJob inside a closure
+// (func(ctx context.Context, jobID string) { ... })
+// so it matches this exact signature while still having access to pgPool and m
 type HandlerFunc func(ctx context.Context, jobID string)
 
-// Holds the Redis client (rdb) and a map
-// (handlers) pairing each queueKey string to its HandlerFunc
+// handlers: A lookup table mapping a queue name
+// (e.g., "queue:bulk_theaters") to the function that processes it
+// make(map[string]HandlerFunc) initializes
+// the map so writing to it in Register
+// doesn't panic with assignment to entry in nil map
 type Worker struct {
 	rdb      *redis.Client
 	handlers map[string]HandlerFunc
@@ -29,66 +36,60 @@ func NewWorker(rdb *redis.Client) *Worker {
 	}
 }
 
-// Stores the mapping in w.handlers[queueKey] = handler.
-// In cmd/main.go, this is where you bind QueueBulkTheaters to venue.ProcessBulkTheaterJob
+// Simply stores the queue-to-function pair in the map.
+// Nothing starts running yet—this is setup done before the worker begins listening
 func (w *Worker) Register(queueKey string, handler HandlerFunc) {
 	w.handlers[queueKey] = handler
 }
 
-// Loops over w.handlers and launches
-// one goroutine per registered queue
-// (go w.listen()), so multiple
-// queues can run concurrently without blocking each other or the HTTP server.
+// Iterates through every registered queue
+// and spawns a separate goroutine (go w.listen(...)) for each one
+// Because of go, Start returns immediately
+// and does not block your Gin HTTP server from starting
+// If you later add a second queue
+// (e.g., "queue:bulk_movies"),
+// it gets its own goroutine and won't block "queue:bulk_theaters"
 func (w *Worker) Start(ctx context.Context) {
 	for queueKey, handler := range w.handlers {
 		go w.listen(ctx, queueKey, handler)
 	}
 }
 
-// This is the consumer side.
-// It sits quietly in the background waiting
-// for Redis jobs and dispatches them
-// to whichever domain function registered for that queue
 func (w *Worker) listen(ctx context.Context, queueKey string, handler HandlerFunc) {
 	log.Printf("[jobs] Worker listening on queue: %s", queueKey)
-	//This keeps the waiter working forever.
-	// After finishing one job,
-	// it loops right back to the top
-	// and waits for the next one—it never shuts down on its own.
+	//An infinite loop so this goroutine stays alive
+	//for the lifetime of the server, handling one job after another
 	for {
-		//Your HTTP handler uses LPush
-		//to drop a jobID into the left side of the Redis list (queue:bulk_theaters).
-		//BRPop stands for Blocking Right Pop. It pulls that jobID out from the right side.
-		//If the queue is empty,
-		//Go pauses right on this line and sleeps
-		//(using almost zero CPU) until a new jobID arrives
-
-		//If BRPop returned an error, there are two reasons why:-
-		//1:-You stopped the server (Ctrl + C) → ctx.Err() != nil is true
-		//cancel() was called in main.go, which cancelled ctx
-		//The worker logs "Worker stopped" and executes return to exit cleanly.
-		// 2:-Redis had a temporary hiccup (network blip or restart) → ctx.Err() is nil
-		//We don't want the worker to die permanently or spam 10,000 error logs per second
-		//So it logs the error, waits 2 seconds (time.Sleep),
-		//and hits continue to jump back to the top of the for loop and try again.
+		//B = Blocking: If the Redis list is empty,
+		//Redis holds the connection open and this
+		//goroutine sleeps (almost zero CPU, no polling spam) until a jobID is pushed.
+		//RPop = Right Pop: Pulls from the right end of the list.
+		//Since Enqueue uses LPush (left end), jobs are processed FIFO (first-in, first-out)
+		//0 = Timeout: 0 means block indefinitely until an item arrives or ctx is canceled.
 		res, err := w.rdb.BRPop(ctx, 0, queueKey).Result()
 		if err != nil {
+			//Graceful shutdown (ctx.Err() != nil):
+			//You stopped the server (Ctrl+C or Render restart),
+			//cancel() ran in main.go, and BRPop aborted.
+			//The goroutine logs and returns cleanly
 			if ctx.Err() != nil {
 				log.Printf("[jobs] Worker stopped for queue: %s", queueKey)
 				return
 			}
 			log.Printf("[jobs] Redis BRPop error on %s: %v", queueKey, err)
+			//Temporary Redis/network issue
+			//(ctx.Err() == nil): Redis restarted or
+			//briefly dropped the connection.
+			//Sleeping 2 * time.Second prevents a tight
+			//error loop from flooding your logs and
+			//burning CPU while Redis recovers.
+			// continue jumps back to the top of for and retries
 			time.Sleep(2 * time.Second)
 			continue
 		}
-		//res look like:-
-		//res[0] = the queue name ("queue:bulk_theaters")
-		//res[1] = the actual value
-
-		//if len(res) < 2 { continue } — a quick guard
-		//just in case Redis returned something
-		//unexpected so res[1] can never crash
-		//the program with an "index out of range" panic
+		//BRPop returns a 2-element slice:
+		//res[0] is the queue key ("queue:bulk_theaters"),
+		//res[1] is the value (jobID)
 		if len(res) < 2 {
 			continue
 		}
