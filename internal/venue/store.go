@@ -286,6 +286,7 @@ func CreateScreenWithSeats(ctx context.Context, db *pgxpool.Pool, screen *Screen
 	return tx.Commit(ctx)
 }
 
+// here we are creating bulk theatre
 func CreateBulkTheaterJob(ctx context.Context, db *pgxpool.Pool, adminEmail, filePath string) (string, error) {
 	var jobID string
 	query := `
