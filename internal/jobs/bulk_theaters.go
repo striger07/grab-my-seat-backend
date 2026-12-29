@@ -13,6 +13,7 @@ import (
 
 	"movie-booking-backend/pkg/mailer"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -88,6 +89,41 @@ func ProcessBulkTheaterJob(ctx context.Context, pgPool *pgxpool.Pool, m *mailer.
 	)
 	_ = errWriter.Write([]string{"city_id", "name", "address", "logo_url", "error"})
 
+	const batchSize = 1000
+	type theaterRow struct {
+		rawCityID string
+		cityID    int
+		name      string
+		address   string
+		logoURL   string
+	}
+	pending := make([]theaterRow, 0, batchSize)
+
+	flushBatch := func() {
+		if len(pending) == 0 {
+			return
+		}
+		batch := &pgx.Batch{}
+		for _, row := range pending {
+			batch.Queue(`
+				INSERT INTO theaters (city_id, name, address, logo_url)
+				VALUES ($1, $2, $3, NULLIF($4, ''))
+			`, row.cityID, row.name, row.address, row.logoURL)
+		}
+		br := pgPool.SendBatch(ctx, batch)
+		for _, row := range pending {
+			if _, err := br.Exec(); err != nil {
+				//checking the error list and updating the failed count which will be used further for csv generation
+				failedCount++
+				_ = errWriter.Write([]string{row.rawCityID, row.name, row.address, row.logoURL, formatBulkRowError(err)})
+				continue
+			}
+			successCount++
+		}
+		_ = br.Close()
+		pending = pending[:0]
+	}
+
 	//Reads one CSV line at a time until io.EOF.
 	//If the row is malformed or missing the
 	//3 required columns (city_id, name, address),
@@ -119,18 +155,18 @@ func ProcessBulkTheaterJob(ctx context.Context, pgPool *pgxpool.Pool, m *mailer.
 			continue
 		}
 
-		_, err = pgPool.Exec(ctx, `
-			INSERT INTO theaters (city_id, name, address, logo_url)
-			VALUES ($1, $2, $3, NULLIF($4, ''))
-		`, cityID, name, address, logoURL)
-		if err != nil {
-			//checking the error list and updating the failed count which will be used further for csv generation
-			failedCount++
-			_ = errWriter.Write([]string{rec[0], name, address, logoURL, formatBulkRowError(err)})
-			continue
+		pending = append(pending, theaterRow{
+			rawCityID: rec[0],
+			cityID:    cityID,
+			name:      name,
+			address:   address,
+			logoURL:   logoURL,
+		})
+		if len(pending) == batchSize {
+			flushBatch()
 		}
-		successCount++
 	}
+	flushBatch()
 	errWriter.Flush()
 
 	//Sets final status based on counts and updates bulk_jobs with the summary stats and completion timestamp.

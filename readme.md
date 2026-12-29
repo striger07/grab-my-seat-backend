@@ -20,8 +20,8 @@
 ### Backend (`movie-booking-backend`)
 
 - **Language & Web Framework:** Go `1.27.3` with **Gin** (`github.com/gin-gonic/gin v1.12.0`) and **Gin CORS** (`github.com/gin-contrib/cors v1.7.11`)
-- **Architecture:** Domain-Driven Vertical Slice Architecture (`booking`, `movie`, `showtime`, `user`, `venue`), each split cleanly into `handler.go` (thin HTTP transport), `service.go` (business logic & `ServiceError` mapping), `store.go` (PostgreSQL/Redis data access), `model.go` (structs & DTOs), and `routes.go` (plus `job.go` in `venue` for domain background jobs, powered by shared infrastructure in `internal/jobs/`)
-- **Primary Database:** **PostgreSQL 18.7** accessed via **pgx/v5** connection pooling (`github.com/jackc/pgx/v5/pgxpool v5.13.0`)
+- **Architecture:** Domain-Driven Vertical Slice Architecture (`booking`, `movie`, `showtime`, `user`, `venue`), each split cleanly into `handler.go` (thin HTTP transport), `service.go` (business logic & `ServiceError` mapping), `store.go` (PostgreSQL/Redis data access), `model.go` (structs & DTOs), and `routes.go`, paired with a dedicated background jobs package in `internal/jobs/` (`queue.go`, `worker.go`, `bulk_theaters.go`, `scheduler.go`)
+- **Primary Database:** **PostgreSQL 18.7** accessed via **pgx/v5** connection pooling (`github.com/jackc/pgx/v5/pgxpool v5.13.0`) and `pgx.Batch` for batched bulk inserts
 - **Database Migrations:** **golang-migrate** (`github.com/golang-migrate/migrate/v4`) with PostgreSQL and `file://` source drivers for automated, versioned schema and seed data execution on server startup
 - **In-Memory Store, Queue & Real-Time Broker:** **Redis** via **go-redis/v9** (`github.com/redis/go-redis/v9 v9.24.0`) used for:
   - Atomic 10-minute seat locking (`SET NX EX`)
@@ -194,6 +194,7 @@ erDiagram
         varchar job_type
         varchar admin_email
         varchar status
+        text file_path
         int total_rows
         int success_count
         int failed_count
@@ -325,6 +326,7 @@ classDiagram
         +CreateTheater(ctx, req) (*Theater, error)
         +UpdateTheater(ctx, id, req) (*Theater, error)
         +DeleteTheater(ctx, id) error
+        +CreateBulkTheaterJob(ctx, adminEmail, filePath) (string, error)
         +GetScreens(ctx, theaterID) ([]Screen, error)
         +CreateScreenWithSeats(ctx, theaterID, req) (*Screen, error)
     }
@@ -375,8 +377,8 @@ classDiagram
     UserHandler --> UserService : delegates to
     MovieHandler --> MovieService : delegates to
     VenueHandler --> VenueService : delegates to
-    VenueHandler ..> JobWorker : registers ProcessBulkTheaterJob
-    JobWorker ..> Mailer : worker uses
+    VenueHandler ..> JobWorker : enqueues to queue:bulk_theaters
+    JobWorker ..> Mailer : ProcessBulkTheaterJob uses
     ShowtimeHandler --> ShowtimeService : delegates to
     BookingHandler --> BookingService : delegates to
 
@@ -442,7 +444,7 @@ The database runs on **PostgreSQL 18.7** using `gen_random_uuid()` primary keys 
 | **`showtimes`** | `id` (`uuid`) | `movie_id`, `screen_id`, `start_time`, `end_time`, `language`, `format`, `price` (`numeric(10,2)`), `tier_prices` (`jsonb`), `status` (`'ACTIVE'`), `EXCLUDE USING gist` (`no_overlapping_screen_showtimes`) | `movie_id` → `movies(id)`, `screen_id` → `screens(id)` `ON DELETE CASCADE` |
 | **`showtime_seats`** | `id` (`uuid`) | `showtime_id`, `seat_id`, `booking_id`, `status` (`'AVAILABLE'`), `locked_by`, `locked_until`, `UNIQUE(showtime_id, seat_id)` | `showtime_id` → `showtimes(id)` `CASCADE`; `seat_id` → `seats(id)` `CASCADE`; `booking_id` → `bookings(id)` `SET NULL`; `locked_by` → `users(id)` `SET NULL` |
 | **`bookings`** | `id` (`uuid`) | `user_id`, `showtime_id`, `total_amount` (`numeric(10,2)`), `status` (`'PENDING'`), `payment_method`, `payment_ref`, `created_at` | `user_id` → `users(id)`; `showtime_id` → `showtimes(id)` `ON DELETE CASCADE` |
-| **`bulk_jobs`** | `id` (`uuid`) | `job_type`, `admin_email`, `status` (`'PENDING'`), `total_rows`, `success_count`, `failed_count`, `payload` (`jsonb`), `error_report` (`jsonb`), `created_at`, `completed_at` | — |
+| **`bulk_jobs`** | `id` (`uuid`) | `job_type`, `admin_email`, `status` (`'PENDING'`), `file_path` (`text`), `total_rows`, `success_count`, `failed_count`, `payload` (`jsonb`), `error_report` (`jsonb`), `created_at`, `completed_at` | — |
 | **`schema_migrations`** | `version` (`bigint`) | `dirty` (`boolean`) — automatically managed by `golang-migrate` | — |
 
 ### 3.2 Performance Indexes & Exclusion Constraints
@@ -458,6 +460,7 @@ Schema creation and seed data are version-controlled inside `migrations/` and ex
 
 - **`000001_init_schema.up.sql` / `.down.sql`** — Creates (or drops) the `btree_gist` extension, `cities_id_seq` sequence, all 12 application tables, primary keys, unique constraints, indexes, and foreign keys.
 - **`000002_seed_data.up.sql` / `.down.sql`** — Seeds (or truncates via `TRUNCATE ... RESTART IDENTITY CASCADE`) sample cities, theaters, screens, seats, movies, showtimes, users, bookings, and reviews using `INSERT INTO ... VALUES (...);`.
+- **`000003_add_bulk_jobs.up.sql` / `.down.sql`** — Adds (or drops) the `file_path TEXT` column on `bulk_jobs` so uploaded CSVs are referenced by local disk path rather than storing the full CSV payload as JSONB in PostgreSQL.
 
 ---
 
@@ -496,14 +499,25 @@ Schema creation and seed data are version-controlled inside `migrations/` and ex
 - **Public Ticket Verification:** `GET /api/v1/bookings/verify/:ref` resolves a booking by `payment_ref` or booking UUID.
 - **Admin Dashboard (`AdminDashboard.jsx`):** Protected by `AdminRequired`, enabling CRUD for Movies (plus featuring a single hero movie via `PATCH /movies/:id/featured`), Cities, Theatres, tiered Screen + Seat Grid generation, and multi-slot Showtime scheduling/updating/deletion.
 
-### E. Bulk Theater CSV Upload & Async Worker Flow
+### E. Bulk Theater CSV Upload & Async Streaming Worker Flow
 
 1. **Frontend Submission (`AdminDashboard.jsx`):** Admin clicks **`+ Bulk Upload CSV`**, selects a `.csv` file (`city_id,name,address,logo_url`), enters a notification email, and submits `multipart/form-data` to `POST /api/v1/theaters/bulk-upload`.
-2. **Validation & Queueing (`BulkUploadTheaters` in `internal/venue/job.go`):** Validates the email and CSV format, stores the parsed rows in PostgreSQL `bulk_jobs` (`status = 'PENDING'`), calls `jobs.Enqueue(ctx, rdb, jobs.QueueBulkTheaters, jobID)` to push `jobID` onto Redis list `queue:bulk_theaters` via `LPUSH`, and immediately returns **`202 Accepted`**.
-3. **Background Processing (`jobs.NewWorker(rdb)` → `venue.ProcessBulkTheaterJob`):** In `cmd/main.go`, `jobs.NewWorker(rdb)` registers `venue.ProcessBulkTheaterJob` on `jobs.QueueBulkTheaters` and starts a background goroutine that blocks on `BRPOP queue:bulk_theaters`. For each popped `jobID`, `ProcessBulkTheaterJob` claims the job (`PROCESSING`) and inserts rows into `theaters`:
+2. **Streaming Disk Upload & Queueing (`BulkUploadTheaters` in `internal/venue/handler.go`):**
+  - Validates `email` and the uploaded `file`.
+  - Creates `./uploads` (`os.MkdirAll("./uploads", 0o755)`) and generates a unique path `./uploads/<uuid>.csv`.
+  - Streams the CSV directly to disk via `io.Copy` (`O(1)` memory—no in-memory `ReadAll`) and immediately closes the file handle.
+  - Inserts a `PENDING` job into PostgreSQL `bulk_jobs (job_type, admin_email, status, file_path)` via `vc.Service.CreateBulkTheaterJob` / `store.go` (storing only the local file path).
+  - Calls `jobs.Enqueue(ctx, vc.Service.RDB, jobs.QueueBulkTheaters, jobID)` to push `jobID` onto Redis list `queue:bulk_theaters` via `LPUSH`.
+  - Cleans up the temp file on any DB or Redis failure and immediately returns **`202 Accepted`** with `job_id` and `status: "PENDING"`.
+3. **Background Worker & Batched Processing (`internal/jobs/worker.go` → `internal/jobs/bulk_theaters.go`):**
+  - In `cmd/main.go`, `jobs.NewWorker(rdb)` registers `jobs.ProcessBulkTheaterJob` on `jobs.QueueBulkTheaters` and starts a goroutine that blocks on `BRPOP queue:bulk_theaters` (with 2-second retry on transient Redis errors and graceful exit on context cancellation).
+  - `ProcessBulkTheaterJob` atomically claims the job (`UPDATE bulk_jobs SET status = 'PROCESSING' WHERE id = $1 AND status = 'PENDING' RETURNING admin_email, file_path`).
+  - Registers `defer os.Remove(filePath)` **before** opening the file and calling `defer f.Close()` so LIFO execution closes the file handle before deleting `./uploads/<uuid>.csv`.
+  - Streams rows one at a time via `csv.NewReader(f).Read()` (discarding the header row), validating `city_id`, `name`, `address`, and optional `logo_url`.
+  - Buffers valid rows in slices of **`1,000`** and flushes them via **`pgx.Batch`** (`pgPool.SendBatch`), sending 1,000 inserts per database round-trip while checking each `br.Exec()` result individually so one bad row never rolls back the other 999.
   - Missing or blank `logo_url` values are converted to `NULL` via `NULLIF($4, '')` and fall back to a dark circular acronym badge on the frontend.
-  - Failed rows are translated into readable messages (`23505` duplicate theater, `23503` invalid `city_id`) and written to an in-memory CSV buffer.
-  - Updates `bulk_jobs` with `status` (`COMPLETED`, `COMPLETED_WITH_ERRORS`, or `FAILED`), counts, `error_report`, and `completed_at`.
+  - Failed rows are translated into readable messages (`23505` duplicate theater, `23503` invalid `city_id`) via `formatBulkRowError` and written to an in-memory CSV buffer.
+  - Updates `bulk_jobs` with `status` (`COMPLETED`, `COMPLETED_WITH_ERRORS`, or `FAILED`), `total_rows`, `success_count`, `failed_count`, and `completed_at`.
 4. **SendGrid Notification (`pkg/mailer/mailer.go`):** Always emails the summary to `admin_email`:
   - **All rows succeeded (`failedCount == 0`):** Sends a summary email with **no CSV attachment**.
   - **Errors occurred (`failedCount > 0`):** Base64-encodes and attaches `theater_import_errors.csv` containing **only the failed rows and their error reasons**.
@@ -514,10 +528,10 @@ Schema creation and seed data are version-controlled inside `migrations/` and ex
 
 | Module | Features Implemented |
 | :--- | :--- |
-| **Database & Migrations** | 12 normalized PostgreSQL tables (including `bulk_jobs`), `btree_gist` non-overlapping showtime exclusion constraint, automated startup migrations & seed data loading via `golang-migrate` (`up` / `down` SQL pairs). |
+| **Database & Migrations** | 12 normalized PostgreSQL tables (including `bulk_jobs` with `file_path`), `btree_gist` non-overlapping showtime exclusion constraint, automated startup migrations & seed data loading via `golang-migrate` (`up` / `down` SQL pairs). |
 | **Authentication & Profiles** | Email/password registration (`bcrypt`), email login, Google One-Tap / OAuth Sign-In (`idtoken.Validate` + PostgreSQL `ON CONFLICT (email)` upsert), 7-day HS256 JWT issuance, `AuthRequired` & `AdminRequired` middlewares, profile viewing & editing. |
 | **Movie Catalog & Reviews** | Home hero banner (`is_featured`), live search, sorting & pagination (`limit`, `page`), categorized carousels (`latest`, `now_showing`, `trending`, `upcoming`), movie details, authenticated 1–5 star rating & text review upsert with automatic `user_ratings` recalculation. |
-| **Venues, Bulk Upload & Showtimes** | Multi-city selector persisted in `localStorage`, theatre listing per `city_id`, async bulk CSV theatre import via shared `internal/jobs/` Redis queue worker (`LPUSH`/`BRPOP`) with SendGrid email notifications and conditional error CSV attachments, date strip, language/format & time-of-day filters, tiered screen creation (`BASIC` / `PRIME` / `RECLINER`), IST-normalized showtime scheduling with 20-minute buffer and collision detection (`23P01`), automatic `showtime_seats` seeding. |
+| **Venues, Bulk Upload & Showtimes** | Multi-city selector persisted in `localStorage`, theatre listing per `city_id`, streaming disk-based bulk CSV theatre import (`io.Copy` to `./uploads/<uuid>.csv`, `O(1)` memory) processed by `internal/jobs/` Redis queue worker (`LPUSH`/`BRPOP`) in 1,000-row `pgx.Batch` inserts with automatic LIFO temp-file cleanup, SendGrid summary emails, and conditional `theater_import_errors.csv` attachments; date strip, language/format & time-of-day filters, tiered screen creation (`BASIC` / `PRIME` / `RECLINER`), IST-normalized showtime scheduling with 20-minute buffer and collision detection (`23P01`), automatic `showtime_seats` seeding. |
 | **Concurrency & Real-Time** | Two-tier Redis + PostgreSQL seat state engine, atomic `SetNX` 10-minute seat locking with partial-lock rollback, zero-DB-write pending checkout cache, Redis Pub/Sub + Gin SSE live seat map updates with 25s heartbeat. |
 | **Checkout & Tickets** | Live countdown timer, Back-button / route-change guard with instant seat release, mock/test checkout confirmation flow (demo only; no real payment data collected), atomic booking confirmation, upcoming vs. past booking history, perforated ticket modal, ticket verification endpoint, upcoming booking cancellation with real-time seat release. |
 
@@ -537,10 +551,14 @@ movie-booking-backend/
 │   ├── db/
 │   │   ├── db.go               # PostgreSQL pgxpool connection helper
 │   │   └── redis.go            # Redis go-redis/v9 client initialization
-│   ├── jobs/                   # Shared background job infrastructure: queue.go (LPush helper), worker.go (BRPop dispatcher), scheduler.go (periodic ticker)
+│   ├── jobs/                   # Shared background job infrastructure:
+│   │   ├── queue.go            # QueueBulkTheaters constant & Enqueue (LPUSH) helper
+│   │   ├── worker.go           # Reusable Redis BRPOP consumer with 2s retry & graceful shutdown
+│   │   ├── bulk_theaters.go    # ProcessBulkTheaterJob (streaming CSV, pgx.Batch 1000, LIFO cleanup, SendGrid) & formatBulkRowError
+│   │   └── scheduler.go        # Periodic ticker scheduler
 │   ├── user/                   # handler.go, service.go, store.go, model.go, routes.go
 │   ├── movie/                  # handler.go, service.go, store.go, model.go, routes.go
-│   ├── venue/                  # handler.go, service.go, store.go, model.go, routes.go, job.go (CSV upload & bulk job handler)
+│   ├── venue/                  # handler.go, service.go, store.go, model.go, routes.go
 │   ├── showtime/               # handler.go, service.go, store.go, model.go, routes.go
 │   └── booking/                # handler.go, service.go, store.go, model.go, routes.go
 ├── pkg/
@@ -550,18 +568,19 @@ movie-booking-backend/
 │   └── security/               # Password hashing / JWT helpers
 ├── migrations/
 │   ├── 000001_init_schema.up.sql / .down.sql
-│   └── 000002_seed_data.up.sql / .down.sql
+│   ├── 000002_seed_data.up.sql / .down.sql
+│   └── 000003_add_bulk_jobs.up.sql / .down.sql
+├── uploads/                    # Ephemeral temp directory for streamed bulk CSVs (auto-created & auto-cleaned)
 └── scripts/
     └── seed.go                 # Concurrent HTTP API seeder for cities, theatres, movies & showtimes (Dec 22, 2026 – Jan 7, 2027)
 ```
 
 **Vertical Slice Pattern (repeated in `user`, `movie`, `venue`, `showtime`, `booking`):**
-- **`handler.go`** — Thin Gin HTTP handlers that bind requests, delegate to `Service`, and call `writeServiceError` to map `*ServiceError` to HTTP status codes.
+- **`handler.go`** — Thin Gin HTTP handlers that bind requests, delegate to `Service`, and call `writeServiceError` to map `*ServiceError` to HTTP status codes (in `venue/handler.go`, `BulkUploadTheaters` also streams uploaded CSVs to `./uploads/<uuid>.csv`, enqueues jobs via `jobs.Enqueue`, and cleans up orphan files on error).
 - **`service.go`** — Business logic, input sanitization, validation, Redis orchestration, Pub/Sub publishing, and mapping DB/Redis errors to `*ServiceError`.
-- **`store.go`** — Pure PostgreSQL (`pgxpool`) and Redis (`go-redis/v9`) queries and transactions.
+- **`store.go`** — Pure PostgreSQL (`pgxpool`) and Redis (`go-redis/v9`) queries and transactions (including `CreateBulkTheaterJob` in `venue/store.go`).
 - **`model.go`** — Domain structs, request/response DTOs, and view models.
 - **`routes.go`** — Registers public, authenticated, and admin routes for that slice on `/api/v1`.
-- **`job.go` (in `venue`)** — Domain-specific background job logic: CSV parsing (`parseTheatersCSV`), `POST /theaters/bulk-upload` handler calling `jobs.Enqueue(...)`, `ProcessBulkTheaterJob` handler registered with `jobs.NewWorker(rdb)`, row-by-row insertion, and SendGrid notification dispatch.
 
 ### Frontend Directory (`movie-booking-frontend/src/`)
 
@@ -624,7 +643,7 @@ All endpoints are prefixed with `/api/v1`.
 | `PATCH` | `/movies/:id/featured` | Atomically set a movie as the single featured hero movie |
 | `POST` | `/cities` | Add a new city (enforces unique `name`) |
 | `POST` / `PUT` / `DELETE` | `/theaters` & `/theaters/:id` | Create, update, or delete theatres |
-| `POST` | `/theaters/bulk-upload` | Upload CSV (`multipart/form-data`: `file`, `email`), enqueue async Redis job via `jobs.Enqueue`, return `202 Accepted` |
+| `POST` | `/theaters/bulk-upload` | Stream CSV (`multipart/form-data`: `file`, `email`) to `./uploads/<uuid>.csv`, create `bulk_jobs` row, enqueue async Redis job via `jobs.Enqueue`, return `202 Accepted` with `job_id` |
 | `POST` | `/theaters/:id/screens` | Create a screen and auto-generate tiered seats |
 | `POST` / `PUT` / `DELETE` | `/showtimes` & `/showtimes/:id` | Schedule, update, or delete showtimes (auto-seeding `showtime_seats`) |
 
@@ -645,7 +664,7 @@ SENDGRID_API_KEY=your_sendgrid_api_key
 SENDGRID_FROM_EMAIL=your_verified_sender_email
 ```
 
-Run backend (automatically runs `000001_init_schema.up.sql` and `000002_seed_data.up.sql` on an empty database):
+Run backend (automatically runs `000001_init_schema.up.sql`, `000002_seed_data.up.sql`, and `000003_add_bulk_jobs.up.sql` on an empty database; requires Redis running on port `6379`):
 
 ```bash
 cd movie-booking-backend
