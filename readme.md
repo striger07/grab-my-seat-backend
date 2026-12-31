@@ -377,7 +377,7 @@ classDiagram
     UserHandler --> UserService : delegates to
     MovieHandler --> MovieService : delegates to
     VenueHandler --> VenueService : delegates to
-    VenueHandler ..> JobWorker : enqueues to queue:bulk_theaters
+    VenueHandler ..> JobWorker : enqueues to queue_bulk_theaters
     JobWorker ..> Mailer : ProcessBulkTheaterJob uses
     ShowtimeHandler --> ShowtimeService : delegates to
     BookingHandler --> BookingService : delegates to
