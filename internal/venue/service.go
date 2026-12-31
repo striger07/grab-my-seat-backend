@@ -256,4 +256,5 @@ func (s *VenueService) CreateBulkTheaterJob(ctx context.Context, adminEmail, fil
 		return "", &ServiceError{Status: http.StatusInternalServerError, Message: "Failed to create bulk upload job", Err: err}
 	}
 	return jobID, nil
+	// so thats how bulktheater is created
 }
